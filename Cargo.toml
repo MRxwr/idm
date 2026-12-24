@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/common", "crates/download-engine", "apps/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+
+[workspace.dependencies]
+dm-common = { path = "crates/common" }
+dm-engine = { path = "crates/download-engine" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "system-proxy"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "signal", "net", "io-util"] }
+tokio-util = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+fs4 = "0.13"
+url = "2"
+percent-encoding = "2"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3

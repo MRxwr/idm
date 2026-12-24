@@ -1,0 +1,8 @@
+[package]
+name = "dm-common"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+percent-encoding.workspace = true
+url.workspace = true

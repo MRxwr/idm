@@ -1,0 +1,15 @@
+[package]
+name = "dm-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "dm"
+path = "src/main.rs"
+
+[dependencies]
+dm-common.workspace = true
+dm-engine.workspace = true
+tokio.workspace = true
+clap.workspace = true
+url.workspace = true
