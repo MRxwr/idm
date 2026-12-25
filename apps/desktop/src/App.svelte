@@ -3,8 +3,11 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import { duration, links, size } from "./format";
+  import { translate } from "./i18n";
+  import Settings from "./Settings.svelte";
+  import type { Config } from "./types";
 
-  type Status = "queued" | "downloading" | "pausing" | "paused" | "completed" | "failed";
+  type Status = "scheduled" | "queued" | "downloading" | "pausing" | "paused" | "completed" | "failed";
   interface Item {
     id: number;
     name: string;
@@ -13,8 +16,11 @@
     total: number | null;
     connections: number;
     error: string | null;
+    category: string;
+    added_at: number;
+    start_at: number | null;
   }
-  type Filter = "all" | "active" | "completed" | "paused" | "failed";
+  type Filter = string;
 
   const filters: [Filter, string][] = [
     ["all", "All downloads"],
@@ -22,7 +28,9 @@
     ["completed", "Completed"],
     ["paused", "Paused"],
     ["failed", "Failed"],
+    ["scheduled", "Scheduled"],
   ];
+  const categories = ["Archives", "Videos", "Music", "Documents", "Programs", "Images", "Other"];
 
   let items = $state<Item[]>([]);
   let speeds = $state<Record<number, number>>({});
@@ -30,15 +38,34 @@
   let search = $state("");
   let input = $state("");
   let folder = $state("");
+  let config = $state<Config | null>(null);
+  let showSettings = $state(false);
+  let later = $state("");
+  let sort = $state("newest");
+  let history = $state<number[]>(Array(120).fill(0));
+  const t = (text: string) => translate(config?.language ?? "en", text);
   let message = $state("");
   let box: HTMLTextAreaElement;
 
   const matches = (i: Item, f: Filter) =>
     f === "all" ||
+    i.category === f ||
     (f === "active" ? ["queued", "downloading", "pausing"].includes(i.status) : i.status === f);
+  const order: Record<string, (a: Item, b: Item) => number> = {
+    newest: (a, b) => b.id - a.id,
+    name: (a, b) => a.name.localeCompare(b.name),
+    size: (a, b) => (b.total ?? 0) - (a.total ?? 0),
+    progress: (a, b) => b.downloaded / (b.total || 1) - a.downloaded / (a.total || 1),
+  };
   const shown = $derived(
-    items.filter((i) => matches(i, filter) && i.name.toLowerCase().includes(search.toLowerCase())),
+    items
+      .filter((i) => matches(i, filter) && i.name.toLowerCase().includes(search.toLowerCase()))
+      .sort(order[sort]),
   );
+  const graph = $derived.by(() => {
+    const max = Math.max(...history, 1);
+    return history.map((v, x) => `${x},${30 - (v / max) * 28}`).join(" ");
+  });
   const totalSpeed = $derived(Object.values(speeds).reduce((a, b) => a + b, 0));
 
   let last: Record<number, { bytes: number; at: number }> = {};
@@ -57,6 +84,7 @@
     }
     speeds = rates;
     items = next;
+    history = [...history.slice(1), Object.values(rates).reduce((a, b) => a + b, 0)];
   }
 
   async function run(command: string, args: Record<string, unknown>) {
@@ -72,17 +100,35 @@
   async function add(text = input) {
     const urls = links(text);
     if (!urls.length) {
-      message = "Paste a link that starts with http:// or https://";
+      message = t("Paste a link that starts with http:// or https://");
       return;
     }
-    await run("add", { urls, folder });
-    if (!message) input = "";
+    const startAt = later ? Math.floor(new Date(later).getTime() / 1000) : null;
+    await run("add", { urls, folder: folder || null, startAt });
+    if (!message) {
+      input = "";
+      later = "";
+    }
   }
 
   async function chooseFolder() {
-    const picked = await open({ directory: true, defaultPath: folder });
+    const picked = await open({ directory: true, defaultPath: folder || config?.folder });
     if (typeof picked === "string") folder = picked;
   }
+
+  async function save(next: Config) {
+    await run("save_settings", { settings: next });
+    if (!message) {
+      config = next;
+      folder = "";
+      showSettings = false;
+    }
+  }
+
+  $effect(() => {
+    document.documentElement.dir = config?.language === "ar" ? "rtl" : "ltr";
+    document.documentElement.lang = config?.language ?? "en";
+  });
 
   function drop(e: DragEvent) {
     e.preventDefault();
@@ -98,7 +144,7 @@
   }
 
   onMount(() => {
-    invoke<string>("default_folder").then((f) => (folder = f));
+    invoke<Config>("settings").then((c) => (config = c));
     refresh();
     const timer = setInterval(refresh, 500);
     return () => clearInterval(timer);
@@ -109,16 +155,29 @@
 
 <div class="shell">
   <aside>
-    <h1>Download Manager</h1>
+    <h1>{t("Download Manager")}</h1>
     <nav>
       {#each filters as [key, label]}
         <button class:on={filter === key} onclick={() => (filter = key)}>
-          <span>{label}</span>
+          <span>{t(label)}</span>
           <span class="count">{items.filter((i) => matches(i, key)).length}</span>
         </button>
       {/each}
+      <h2>{t("Categories")}</h2>
+      {#each categories.filter((c) => items.some((i) => i.category === c)) as c}
+        <button class:on={filter === c} onclick={() => (filter = c)}>
+          <span>{t(c)}</span>
+          <span class="count">{items.filter((i) => i.category === c).length}</span>
+        </button>
+      {/each}
     </nav>
-    <p class="speed">{size(totalSpeed)}/s</p>
+    <div class="foot">
+      <svg viewBox="0 0 119 30" preserveAspectRatio="none" aria-hidden="true">
+        <polyline points={graph} />
+      </svg>
+      <p class="speed" dir="ltr">{size(totalSpeed)}/s</p>
+      <button onclick={() => (showSettings = true)}>{t("Settings")}</button>
+    </div>
   </aside>
 
   <main>
@@ -127,7 +186,7 @@
         bind:this={box}
         bind:value={input}
         rows="2"
-        placeholder="Paste one or more links, or drag a link here"
+        placeholder={t("Paste one or more links, or drag a link here")}
         onkeydown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -135,12 +194,24 @@
           }
         }}
       ></textarea>
-      <button class="primary" type="submit">Download</button>
+      <button class="primary" type="submit">{t("Download")}</button>
     </form>
     <div class="row">
-      <span class="muted path" title={folder}>Save to {folder}</span>
-      <button onclick={chooseFolder}>Change folder</button>
-      <input type="search" placeholder="Search" bind:value={search} />
+      <span class="muted path" title={folder || config?.folder}
+        >{t("Save to")} <bdi>{folder || config?.folder}</bdi></span
+      >
+      <button onclick={chooseFolder}>{t("Change folder")}</button>
+    </div>
+    <div class="row">
+      <label class="muted">{t("Start later at")} <input type="datetime-local" bind:value={later} /></label>
+      <span class="grow"></span>
+      <select bind:value={sort} aria-label={t("Sort by")}>
+        <option value="newest">{t("Newest")}</option>
+        <option value="name">{t("Name")}</option>
+        <option value="size">{t("Size")}</option>
+        <option value="progress">{t("Progress")}</option>
+      </select>
+      <input type="search" placeholder={t("Search")} bind:value={search} />
     </div>
     {#if message}<p class="error" role="alert">{message}</p>{/if}
 
@@ -163,34 +234,44 @@
               {#if i.status === "failed"}
                 <span class="error">{i.error}</span>
               {:else}
-                {size(i.downloaded)}{i.total ? ` of ${size(i.total)} (${Math.floor(percent)}%)` : ""}
+                <bdi>{size(i.downloaded)}</bdi>
+                {#if i.total}{t("of")} <bdi>{size(i.total)}</bdi> ({Math.floor(percent)}%){/if}
                 {#if i.status === "downloading"}
-                  · {size(speeds[i.id] ?? 0)}/s · {i.connections} connections
-                  {#if i.total && speeds[i.id]}· {duration((i.total - i.downloaded) / speeds[i.id])} left{/if}
+                  · <bdi>{size(speeds[i.id] ?? 0)}/s</bdi> · {i.connections} {t("connections")}
+                  {#if i.total && speeds[i.id]}
+                    · <bdi>{duration((i.total - i.downloaded) / speeds[i.id])}</bdi> {t("left")}
+                  {/if}
                 {:else}
-                  · {i.status}
+                  · {t(i.status)}
+                  {#if i.status === "scheduled" && i.start_at}
+                    · <bdi>{new Date(i.start_at * 1000).toLocaleString()}</bdi>
+                  {/if}
                 {/if}
               {/if}
             </span>
           </div>
           <div class="actions">
             {#if i.status === "downloading" || i.status === "queued"}
-              <button onclick={() => run("pause", { id: i.id })}>Pause</button>
-            {:else if i.status === "paused" || i.status === "failed"}
+              <button onclick={() => run("pause", { id: i.id })}>{t("Pause")}</button>
+            {:else if i.status === "paused" || i.status === "failed" || i.status === "scheduled"}
               <button onclick={() => run("resume", { id: i.id })}>
-                {i.status === "failed" ? "Retry" : "Resume"}
+                {t(i.status === "failed" ? "Retry" : i.status === "scheduled" ? "Start now" : "Resume")}
               </button>
             {:else if i.status === "completed"}
-              <button onclick={() => run("show_in_folder", { id: i.id })}>Show in folder</button>
+              <button onclick={() => run("show_in_folder", { id: i.id })}>{t("Show in folder")}</button>
             {/if}
-            <button onclick={() => run("remove", { id: i.id })}>Remove</button>
+            <button onclick={() => run("remove", { id: i.id })}>{t("Remove")}</button>
           </div>
         </li>
       {:else}
         <li class="empty muted">
-          {items.length ? "Nothing matches." : "No downloads yet. Paste a link above to start."}
+          {t(items.length ? "Nothing matches." : "No downloads yet. Paste a link above to start.")}
         </li>
       {/each}
     </ul>
   </main>
 </div>
+
+{#if showSettings && config}
+  <Settings {config} {t} {save} close={() => (showSettings = false)} />
+{/if}

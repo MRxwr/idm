@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/common", "crates/download-engine", "apps/cli", "apps/desktop/src-tauri"]
+members = ["crates/common", "crates/download-engine", "crates/storage", "apps/cli", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,9 @@ rust-version = "1.89"
 [workspace.dependencies]
 dm-common = { path = "crates/common" }
 dm-engine = { path = "crates/download-engine" }
+dm-storage = { path = "crates/storage" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "system-proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "signal", "net", "io-util"] }
 tokio-util = "0.7"

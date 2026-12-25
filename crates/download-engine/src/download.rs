@@ -186,6 +186,22 @@ impl Engine {
         Ok(Outcome::Completed(done))
     }
 
+    /// Makes one request to confirm the link is downloadable with these headers.
+    pub async fn check(&self, url: &str, headers: &[(String, String)]) -> Result<(), Error> {
+        let url = url::Url::parse(url).map_err(|_| Error::InvalidUrl)?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(Error::UnsupportedScheme);
+        }
+        let response = self
+            .client
+            .get(url)
+            .headers(build_headers(headers)?)
+            .header(header::RANGE, "bytes=0-")
+            .send()
+            .await?;
+        probe::check_status(&response)
+    }
+
     /// Returns `None` if paused while waiting.
     async fn probe(
         &self,

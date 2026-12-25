@@ -43,3 +43,17 @@ li { display: flex; gap: 12px; align-items: center; padding: 12px; background: v
 .actions { display: flex; gap: 6px; }
 .error { color: var(--bad); margin: 0; }
 .empty { justify-content: center; border-style: dashed; padding: 40px; }
+select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+h2 { font-size: 12px; color: var(--muted); margin: 12px 10px 4px; text-transform: uppercase; }
+nav { overflow: auto; min-height: 0; }
+.foot { margin-top: auto; display: grid; gap: 8px; }
+.foot svg { width: 100%; height: 40px; }
+.foot polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.foot .speed { margin: 0 8px; }
+.grow { flex: 1; }
+.overlay { position: fixed; inset: 0; display: grid; place-items: center; background: #0008; }
+.dialog { display: grid; gap: 10px; width: min(460px, 92vw); max-height: 92vh; overflow: auto; padding: 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.dialog h2 { margin: 0; }
+.dialog label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.dialog input[type="number"] { width: 120px; }
+.buttons { display: flex; justify-content: flex-end; gap: 8px; }
