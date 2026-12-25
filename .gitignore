@@ -1,3 +1,6 @@
 /target
 *.part
 *.dmpart.json
+node_modules/
+dist/
+gen/
