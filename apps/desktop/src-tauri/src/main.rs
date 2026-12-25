@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod browser;
 mod manager;
 
 use dm_storage::Store;
@@ -125,6 +126,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(&data.join("history.db"))?;
     let manager = Manager::new(store, &app.path().download_dir()?, notify)?;
     app.manage(manager.clone());
+    if let Err(e) = browser::register(&data) {
+        eprintln!("could not register the browser integration: {e}");
+    }
+    tauri::async_runtime::spawn(browser::serve(manager.clone()));
     tauri::async_runtime::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -166,6 +171,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if browser::is_host_launch(&args) {
+        browser::run_host(&args, BACKGROUND);
+        return;
+    }
     tauri::Builder::default()
         // Must be first: a second launch focuses the running window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {

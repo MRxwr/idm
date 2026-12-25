@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Download Manager integration",
+  "version": "0.1.0",
+  "description": "Sends downloads to the Download Manager desktop app.",
+  "permissions": [
+    "downloads",
+    "nativeMessaging",
+    "contextMenus",
+    "storage",
+    "cookies",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icons/32x32.png",
+      "128": "icons/128x128.png"
+    }
+  },
+  "icons": {
+    "32": "icons/32x32.png",
+    "128": "icons/128x128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxRDT2+rzIQ02wumsdNGrjGL00NXm1FMvFO/LATqI8+vdaaMk4GO9cdUrEsVFqpwKqpo65y4hIcOmeouIvlp8x6sHMZAWLd99/HFgOTqI4qWQG7+JVEi+DuOwubRFK2aC5i62Vr9KtonOjf7UNosZI00tR2kJ+syDin2Xnv72Ln2RY8Dk44y4G7udgrI6c6ecXiNmzgtgCrE0e5LaoWIO+lM0phGqJYZYgmdhrsdJw1kzhTooJkZBuIvaC1SN9Hta1YOdr/dzlSmVzoGhIDUNNBgfawpCIisL8hBMtHeBtJttR1L9VTmcWZXzPhM5QzN2BZgt975SkrBmopZgbBHcWwIDAQAB",
+  "minimum_chrome_version": "116",
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "background.js"
+  }
+}

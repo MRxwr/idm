@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Download Manager options</title><style>:root{color-scheme:light dark;font:14px system-ui}body{margin:14px;min-width:280px;display:grid;gap:10px}input,textarea,button{font:inherit;padding:6px 8px}label{display:grid;gap:4px}label.inline{display:flex;gap:8px}#list{max-height:60vh;overflow:auto;display:grid;gap:4px}#list label{display:flex;gap:6px;overflow-wrap:anywhere}</style>
+<label>Only catch files of at least this size (MB)<input id="minSizeMB" type="number" min="0"></label>
+<label>Only these file types (empty = all)<input id="extensions" placeholder="zip, iso, mp4"></label>
+<label>Never catch downloads from these sites<textarea id="excluded" rows="4" placeholder="example.com"></textarea></label>
+<label class="inline"><input type="checkbox" id="sendCookies"> Send the site's cookies, so signed-in downloads work</label>
+<button id="save">Save</button><span id="done"></span>
+<script src="filters.js"></script><script src="options.js"></script>

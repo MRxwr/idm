@@ -249,6 +249,10 @@ impl Manager {
         Ok(())
     }
 
+    pub fn engine(&self) -> Arc<Engine> {
+        self.lock().engine.clone()
+    }
+
     /// Adds links; all are validated before any is added. Needs a Tokio runtime.
     pub fn add(&self, new: Vec<New>) -> Result<(), String> {
         {

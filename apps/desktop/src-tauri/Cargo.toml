@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 dm-common.workspace = true
 dm-engine.workspace = true
 dm-storage.workspace = true
+dm-ipc.workspace = true
+serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -24,3 +26,6 @@ tauri-plugin-autostart = "2"
 serde.workspace = true
 tokio.workspace = true
 url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
