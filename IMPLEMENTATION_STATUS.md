@@ -4,11 +4,11 @@
 | 1 Workspace and CI | Done |
 | 2 Download engine | Mostly done |
 | 3 Storage, queue, schedule | Done; no priorities or file-level duplicate detection |
-| 4 Background and IPC | Partial: tray in the same process, per-user pipe. No separate engine process |
+| 4 Background and IPC | Done: separate engine process, per-user pipes |
 | 5 Desktop interface | Mostly done, see below |
 | 6 Browser extensions | First version |
-| 7 Installer | Basic unsigned NSIS installer |
-| 8, 9 Hardening, benchmarks, release | Not started |
+| 7 Installer | Unsigned NSIS installers for x64 and ARM64 (ARM64 never run) |
+| 8, 9 Hardening, benchmarks, release | Started: local benchmark only |
 
 ## Implemented and tested (Linux and Windows CI)
 Segmented downloads, dynamic splitting, fallback without Range, empty files, pause/resume,
@@ -26,15 +26,22 @@ has no user control yet.
 
 ## Windows
 CI runs format, lint, tests, release build, installer and dependency audit.
-ARM64 is not built. Nothing is code-signed.
+ARM64 is built but has never been run. Nothing is code-signed.
 
 ## Desktop app
 Saved history (links encrypted with DPAPI), queue, scheduling, categories, sorting, search,
 speed graph, settings, tray, notifications, start with Windows, English and Arabic.
 Tested: list, queue, schedule and restart logic. Screens only screenshotted with sample data.
 Not tried by hand: tray, notifications, start with Windows, folder picker.
-Missing: segment view, per-download speed limit, proxy setting, completion actions, sleep
-prevention, auto-update.
+Proxy setting (no passwords or SOCKS; validation tested, traffic through a proxy not tested)
+and live segment view.
+Missing: per-download speed limit, completion actions, sleep prevention, auto-update.
+
+## Processes
+`DownloadManager.exe --background` is the engine (tray, downloads, browser connection, no
+WebView2). Without arguments it is the window, which starts the engine if needed and exits
+when closed. Run on Linux: window starts engine, download continues after the window is
+killed, browser hand-off still works. Not run on Windows.
 
 ## Browser integration
 Automated on Linux with Chromium (manual run): extension to app, cookies, identical file,

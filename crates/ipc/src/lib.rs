@@ -93,6 +93,13 @@ pub fn parse(bytes: &[u8]) -> Result<Message, &'static str> {
 
 /// Native messaging framing: a 4-byte native-endian length, then JSON. `None` at end of input.
 pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Vec<u8>>> {
+    read_frame_up_to(r, MAX_MESSAGE).await
+}
+
+pub(crate) async fn read_frame_up_to(
+    r: &mut (impl AsyncRead + Unpin),
+    max: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut len = [0; 4];
     match r.read_exact(&mut len).await {
         Ok(_) => {}
@@ -100,7 +107,7 @@ pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Opt
         Err(e) => return Err(e),
     }
     let len = u32::from_ne_bytes(len) as usize;
-    if len > MAX_MESSAGE {
+    if len > max {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut body = vec![0; len];
@@ -109,7 +116,15 @@ pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Opt
 }
 
 pub async fn write_frame(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> std::io::Result<()> {
-    if body.len() > MAX_MESSAGE {
+    write_frame_up_to(w, body, MAX_MESSAGE).await
+}
+
+pub(crate) async fn write_frame_up_to(
+    w: &mut (impl AsyncWrite + Unpin),
+    body: &[u8],
+    max: usize,
+) -> std::io::Result<()> {
+    if body.len() > max {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     w.write_all(&(body.len() as u32).to_ne_bytes()).await?;

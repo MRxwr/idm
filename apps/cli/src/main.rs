@@ -87,7 +87,11 @@ async fn main() {
 
     let mut last = Instant::now();
     while tasks.iter().any(|t| !t.2.is_finished()) {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Wake for the next screen update, or as soon as everything has finished.
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until && tasks.iter().any(|t| !t.2.is_finished()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let secs = last.elapsed().as_secs_f64();
         last = Instant::now();
         let (mut done, mut total, mut conns, mut delta) = (0, 0, 0, 0);

@@ -21,7 +21,7 @@
   const toggles = [
     ["category_folders", "Sort new files into category folders"],
     ["resume_on_start", "Resume unfinished downloads on start"],
-    ["close_to_tray", "Keep running in the tray when closed"],
+    ["close_to_tray", "Keep downloading in the background when closed"],
     ["notifications", "Notifications"],
     ["start_with_windows", "Start with Windows"],
   ] as const;
@@ -44,6 +44,10 @@
         <input type="checkbox" bind:checked={draft[key]} />
       </label>
     {/each}
+    <label>
+      <span>{t("Proxy")}</span>
+      <input type="text" dir="ltr" placeholder="http://host:port" bind:value={draft.proxy} />
+    </label>
     <label>
       <span>{t("Language")}</span>
       <select bind:value={draft.language}>

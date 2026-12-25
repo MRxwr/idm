@@ -21,6 +21,8 @@ pub struct Settings {
     pub notifications: bool,
     pub start_with_windows: bool,
     pub language: String,
+    /// `http://host:port`; empty uses the Windows proxy settings.
+    pub proxy: String,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             notifications: true,
             start_with_windows: false,
             language: "en".into(),
+            proxy: String::new(),
         }
     }
 }
@@ -75,6 +78,7 @@ pub struct Item {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub connections: usize,
+    pub segments: Vec<(u64, u64, u64)>,
     pub error: Option<String>,
     pub added_at: u64,
     pub start_at: Option<u64>,
@@ -146,6 +150,7 @@ pub fn now() -> u64 {
 fn engine(s: &Settings, limiter: &Arc<Limiter>) -> Result<Arc<Engine>, String> {
     let opts = Options {
         max_connections: s.connections,
+        proxy: (!s.proxy.is_empty()).then(|| s.proxy.clone()),
         ..Default::default()
     };
     Engine::new(opts, limiter.clone())
@@ -159,6 +164,7 @@ fn clean(mut s: Settings, default_folder: &Path) -> Settings {
     if !s.folder.is_absolute() {
         s.folder = default_folder.into();
     }
+    s.proxy = s.proxy.trim().to_string();
     if s.language != "ar" {
         s.language = "en".into();
     }
@@ -195,6 +201,7 @@ impl Manager {
                     downloaded: r.downloaded,
                     total: r.total,
                     connections: 0,
+                    segments: Vec::new(),
                     error: r.error,
                     added_at: r.added_at,
                     start_at: r.start_at,
@@ -236,7 +243,8 @@ impl Manager {
         {
             let mut g = self.lock();
             let new = clean(new, &g.settings.folder);
-            if new.connections != g.settings.connections {
+            check_proxy(&new.proxy)?;
+            if new.connections != g.settings.connections || new.proxy != g.settings.proxy {
                 g.engine = engine(&new, &self.limiter)?;
             }
             if new.speed_limit != g.settings.speed_limit {
@@ -302,6 +310,7 @@ impl Manager {
                         downloaded: 0,
                         total: None,
                         connections: 0,
+                        segments: Vec::new(),
                         error: None,
                         added_at: now(),
                         start_at,
@@ -368,6 +377,7 @@ impl Manager {
             };
             sync(e);
             e.item.connections = 0;
+            e.item.segments.clear();
             let event = match result {
                 Ok(Outcome::Completed(path)) => {
                     e.item.status = Status::Completed;
@@ -501,6 +511,23 @@ impl Manager {
     }
 }
 
+/// Passwords are refused because settings are not stored encrypted.
+fn check_proxy(proxy: &str) -> Result<(), String> {
+    if proxy.is_empty() {
+        return Ok(());
+    }
+    match url::Url::parse(proxy) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.has_host() => {
+            if u.username().is_empty() && u.password().is_none() {
+                Ok(())
+            } else {
+                Err("Proxies that need a password are not supported yet.".into())
+            }
+        }
+        _ => Err("The proxy must look like http://host:port".into()),
+    }
+}
+
 fn persist(store: &Store, e: &Entry) {
     let status = match e.item.status {
         Status::Pausing => Status::Paused,
@@ -534,6 +561,7 @@ fn sync(e: &mut Entry) {
     e.item.downloaded = p.downloaded;
     e.item.total = p.total;
     e.item.connections = p.connections;
+    e.item.segments.clone_from(&p.segments);
 }
 
 #[cfg(test)]
@@ -675,6 +703,20 @@ mod tests {
         assert_eq!(m.list()[2].status, Status::Scheduled);
         m.resume(3);
         wait_for(&m, 2, Status::Completed).await;
+    }
+
+    #[tokio::test]
+    async fn proxy_setting_is_validated() {
+        let m = manager(&temp("proxy"));
+        let with = |p: &str| Settings {
+            proxy: p.into(),
+            ..m.settings()
+        };
+        for bad in ["nonsense", "socks5://h:1", "http://user:pw@h:1"] {
+            assert!(m.set_settings(with(bad)).is_err(), "{bad}");
+        }
+        m.set_settings(with(" http://127.0.0.1:8080 ")).unwrap();
+        assert_eq!(m.settings().proxy, "http://127.0.0.1:8080");
     }
 
     #[tokio::test]

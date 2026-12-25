@@ -57,6 +57,8 @@ pub struct Progress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub connections: usize,
+    /// `(start, end, bytes done)` of each segment; empty for single-connection downloads.
+    pub segments: Vec<(u64, u64, u64)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -430,6 +432,7 @@ impl Engine {
                         downloaded: written,
                         total: expected,
                         connections: 1,
+                        segments: Vec::new(),
                     });
                 }
                 if expected.is_some_and(|e| e != written) {
@@ -586,6 +589,13 @@ fn report(sh: &Shared, progress: &watch::Sender<Progress>) {
         downloaded: sh.downloaded.load(Ordering::Relaxed),
         total: Some(sh.total),
         connections: sh.active.load(Ordering::Relaxed),
+        segments: sh
+            .segs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| (s.start, s.end, s.done))
+            .collect(),
     });
 }
 

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { engine } from "./engine";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import { duration, links, size } from "./format";
@@ -17,6 +19,7 @@
     connections: number;
     error: string | null;
     category: string;
+    segments: [number, number, number][];
     added_at: number;
     start_at: number | null;
   }
@@ -68,9 +71,20 @@
   });
   const totalSpeed = $derived(Object.values(speeds).reduce((a, b) => a + b, 0));
 
+  let connected = false;
   let last: Record<number, { bytes: number; at: number }> = {};
   async function refresh() {
-    const next = await invoke<Item[]>("list");
+    let next: Item[];
+    try {
+      next = await engine<Item[]>("list");
+      connected = true;
+    } catch (e) {
+      // Quit was chosen in the tray: close the window too.
+      if (connected) await getCurrentWindow().close();
+      message = String(e);
+      return;
+    }
+    config ??= await engine<Config>("settings");
     const now = performance.now();
     const rates: Record<number, number> = {};
     for (const i of next) {
@@ -89,7 +103,8 @@
 
   async function run(command: string, args: Record<string, unknown>) {
     try {
-      await invoke(command, args);
+      if (command === "show_in_folder") await invoke(command, args);
+      else await engine(command, args);
       message = "";
     } catch (e) {
       message = String(e);
@@ -144,7 +159,6 @@
   }
 
   onMount(() => {
-    invoke<Config>("settings").then((c) => (config = c));
     refresh();
     const timer = setInterval(refresh, 500);
     return () => clearInterval(timer);
@@ -222,13 +236,24 @@
           <div class="info">
             <strong title={i.name}>{i.name}</strong>
             <div
+              dir={i.segments.length > 1 ? "ltr" : undefined}
               class="bar"
               class:done={i.status === "completed"}
               class:bad={i.status === "failed"}
               role="progressbar"
               aria-valuenow={Math.round(percent)}
             >
-              <div style:width="{i.status === 'completed' ? 100 : percent}%"></div>
+              {#if i.status === "downloading" && i.total && i.segments.length > 1}
+                {#each i.segments as [start, , done]}
+                  <div
+                    class="segment"
+                    style:left="{(start / i.total) * 100}%"
+                    style:width="{(done / i.total) * 100}%"
+                  ></div>
+                {/each}
+              {:else}
+                <div style:width="{i.status === 'completed' ? 100 : percent}%"></div>
+              {/if}
             </div>
             <span class="muted">
               {#if i.status === "failed"}

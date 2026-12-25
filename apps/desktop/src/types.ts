@@ -9,4 +9,5 @@ export interface Config {
   notifications: boolean;
   start_with_windows: boolean;
   language: string;
+  proxy: string;
 }

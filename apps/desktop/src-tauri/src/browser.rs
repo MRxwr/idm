@@ -1,6 +1,7 @@
 //! Browser side of the app: host registration, the native messaging host mode and the
 //! handling of requests.
 use crate::manager::{Manager, New};
+use crate::process;
 use dm_ipc::{transport, Message, Reply};
 use std::path::Path;
 use std::time::Duration;
@@ -54,7 +55,7 @@ async fn relay(endpoint: &str, body: &[u8], background_flag: &str) -> Result<Vec
     if message == (Message::Ping {}) {
         return Err("The app is not running.".into());
     }
-    launch(background_flag).map_err(|_| "Could not start the app.")?;
+    process::spawn(&[background_flag]).map_err(|_| "Could not start the app.")?;
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         if let Ok(reply) = transport::request(endpoint, body).await {
@@ -62,25 +63,6 @@ async fn relay(endpoint: &str, body: &[u8], background_flag: &str) -> Result<Vec
         }
     }
     Err("The app did not respond.".into())
-}
-
-fn launch(background_flag: &str) -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg(background_flag)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const DETACHED: u32 = 0x0000_0008;
-        // Without breaking away, the browser would close the app along with the host.
-        command.creation_flags(BREAKAWAY_FROM_JOB | DETACHED);
-    }
-    command.spawn().map(drop)
 }
 
 async fn handle(manager: Manager, message: Message) -> Reply {
