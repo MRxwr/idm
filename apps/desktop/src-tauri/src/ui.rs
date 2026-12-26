@@ -63,10 +63,10 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            tauri::async_runtime::block_on(ensure_engine());
-            let config = app.config().app.windows.first().ok_or("no window")?.clone();
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
+        // Tauri creates the window from the config. Nothing here may block the main thread:
+        // WebView2 needs it to load the page.
+        .setup(|_| {
+            tauri::async_runtime::spawn(ensure_engine());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![call, show_in_folder])

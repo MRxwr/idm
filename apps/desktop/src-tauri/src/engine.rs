@@ -119,6 +119,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // The config describes the window process; the engine never has a window.
+    context.config_mut().app.windows.clear();
     tauri::Builder::default()
         // Must be first: there is only ever one engine.
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
@@ -129,7 +132,7 @@ pub fn run() {
                 .build(),
         )
         .setup(setup)
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("could not start the engine")
         .run(|_, event| {
             // There is never a window here, so only an explicit Quit may end the process.

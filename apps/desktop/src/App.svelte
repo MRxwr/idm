@@ -77,6 +77,8 @@
     let next: Item[];
     try {
       next = await engine<Item[]>("list");
+      // Drop the "not running" note shown while the engine was still starting.
+      if (!connected) message = "";
       connected = true;
     } catch (e) {
       // Quit was chosen in the tray: close the window too.

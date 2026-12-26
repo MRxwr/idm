@@ -36,6 +36,7 @@ def check(label):
                     break
         print(label, "-> exit code", app.poll(), "| page text:", repr(text[:200]))
         subprocess.run(["tasklist", "/fi", "imagename eq DownloadManager.exe"])
+        subprocess.run(["tasklist", "/fi", "imagename eq msedgewebview2.exe"])
     finally:
         app.kill()
         time.sleep(2)
