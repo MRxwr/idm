@@ -2,7 +2,7 @@
 //! It has no window, so WebView2 is never loaded here.
 use crate::control::{self, Command};
 use crate::manager::{Event, Manager};
-use crate::{browser, process, BACKGROUND};
+use crate::{browser, process, system, BACKGROUND};
 use dm_storage::Store;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -66,6 +66,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let (title, body) = match event {
             Event::Completed(name) => ("Download complete", name),
             Event::Failed(name) => ("Download failed", name),
+            Event::Attention => return open_window(),
+            Event::Power(action) => return system::power(action),
         };
         let _ = handle
             .notification()
@@ -81,6 +83,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("could not register the browser integration: {e}");
     }
     tauri::async_runtime::spawn(browser::serve(manager.clone()));
+    system::watch(manager.clone());
     tauri::async_runtime::spawn(serve_window(app.handle().clone(), manager.clone()));
     tauri::async_runtime::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_secs(1));

@@ -10,4 +10,11 @@ export interface Config {
   start_with_windows: boolean;
   language: string;
   proxy: string;
+  confirm_downloads: boolean;
+  clipboard_watch: boolean;
+  keep_awake: boolean;
+  schedule_enabled: boolean;
+  schedule_from: number;
+  schedule_to: number;
+  schedule_limit: number;
 }

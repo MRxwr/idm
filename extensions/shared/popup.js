@@ -10,8 +10,11 @@ $("add").onsubmit = async (e) => {
   e.preventDefault();
   show(await api.runtime.sendMessage({ type: "add", url: $("url").value }), "Added");
 };
-$("pick").onclick = async () => {
-  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  show(await api.runtime.sendMessage({ type: "pick", tabId: tab.id }), "Opening list…");
-  window.close();
-};
+for (const type of ["pick", "videos"]) {
+  $(type).onclick = async () => {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    const reply = await api.runtime.sendMessage({ type, tabId: tab.id });
+    show(reply, "Opening list…");
+    if (reply?.ok) window.close();
+  };
+}

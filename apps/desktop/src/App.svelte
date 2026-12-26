@@ -7,9 +7,10 @@
   import { duration, links, size } from "./format";
   import { translate } from "./i18n";
   import Settings from "./Settings.svelte";
+  import Dialogs from "./Dialogs.svelte";
   import type { Config } from "./types";
 
-  type Status = "scheduled" | "queued" | "downloading" | "pausing" | "paused" | "completed" | "failed";
+  type Status = "confirm" | "scheduled" | "queued" | "downloading" | "pausing" | "paused" | "completed" | "failed";
   interface Item {
     id: number;
     name: string;
@@ -22,6 +23,8 @@
     segments: [number, number, number][];
     added_at: number;
     start_at: number | null;
+    folder: string;
+    sha256: string | null;
   }
   type Filter = string;
 
@@ -44,7 +47,13 @@
   let config = $state<Config | null>(null);
   let showSettings = $state(false);
   let later = $state("");
-  let sort = $state("newest");
+  let sort = $state("queue");
+  let checksum = $state("");
+  let removing = $state<Item | null>(null);
+  let relinking = $state<Item | null>(null);
+  let power = $state<{ action: string; deadline: number | null }>({ action: "none", deadline: null });
+  let clock = $state(Date.now());
+  const pending = $derived(items.find((i) => i.status === "confirm") ?? null);
   let history = $state<number[]>(Array(120).fill(0));
   const t = (text: string) => translate(config?.language ?? "en", text);
   let message = $state("");
@@ -55,6 +64,7 @@
     i.category === f ||
     (f === "active" ? ["queued", "downloading", "pausing"].includes(i.status) : i.status === f);
   const order: Record<string, (a: Item, b: Item) => number> = {
+    queue: () => 0,
     newest: (a, b) => b.id - a.id,
     name: (a, b) => a.name.localeCompare(b.name),
     size: (a, b) => (b.total ?? 0) - (a.total ?? 0),
@@ -100,6 +110,8 @@
     }
     speeds = rates;
     items = next;
+    power = await engine<typeof power>("power").catch(() => power);
+    clock = Date.now();
     history = [...history.slice(1), Object.values(rates).reduce((a, b) => a + b, 0)];
   }
 
@@ -121,10 +133,11 @@
       return;
     }
     const startAt = later ? Math.floor(new Date(later).getTime() / 1000) : null;
-    await run("add", { urls, folder: folder || null, startAt });
+    await run("add", { urls, folder: folder || null, startAt, sha256: checksum || null });
     if (!message) {
       input = "";
       later = "";
+      checksum = "";
     }
   }
 
@@ -192,6 +205,14 @@
         <polyline points={graph} />
       </svg>
       <p class="speed" dir="ltr">{size(totalSpeed)}/s</p>
+      <label class="muted when">
+        {t("When finished")}
+        <select value={power.action} onchange={(e) => run("when_finished", { action: e.currentTarget.value })}>
+          <option value="none">{t("Do nothing")}</option>
+          <option value="sleep">{t("Sleep")}</option>
+          <option value="shutdown">{t("Shut down")}</option>
+        </select>
+      </label>
       <button onclick={() => (showSettings = true)}>{t("Settings")}</button>
     </div>
   </aside>
@@ -220,8 +241,10 @@
     </div>
     <div class="row">
       <label class="muted">{t("Start later at")} <input type="datetime-local" bind:value={later} /></label>
+      <input class="sum" dir="ltr" placeholder="SHA-256" title={t("Checksum (optional)")} bind:value={checksum} />
       <span class="grow"></span>
       <select bind:value={sort} aria-label={t("Sort by")}>
+        <option value="queue">{t("Queue order")}</option>
         <option value="newest">{t("Newest")}</option>
         <option value="name">{t("Name")}</option>
         <option value="size">{t("Size")}</option>
@@ -230,6 +253,15 @@
       <input type="search" placeholder={t("Search")} bind:value={search} />
     </div>
     {#if message}<p class="error" role="alert">{message}</p>{/if}
+    {#if power.deadline}
+      <div class="banner" role="alert">
+        <span>
+          {t(power.action === "sleep" ? "The PC will sleep in" : "The PC will shut down in")}
+          <bdi>{Math.max(0, Math.round(power.deadline - clock / 1000))}s</bdi>
+        </span>
+        <button class="primary" onclick={() => run("when_finished", { action: "none" })}>{t("Cancel")}</button>
+      </div>
+    {/if}
 
     <ul>
       {#each shown as i (i.id)}
@@ -287,7 +319,14 @@
             {:else if i.status === "completed"}
               <button onclick={() => run("show_in_folder", { id: i.id })}>{t("Show in folder")}</button>
             {/if}
-            <button onclick={() => run("remove", { id: i.id })}>{t("Remove")}</button>
+            {#if i.status === "failed" || i.status === "paused"}
+              <button onclick={() => (relinking = i)}>{t("New link")}</button>
+            {/if}
+            {#if sort === "queue" && filter === "all" && !search}
+              <button aria-label={t("Move up")} title={t("Move up")} onclick={() => run("shift", { id: i.id, up: true })}>↑</button>
+              <button aria-label={t("Move down")} title={t("Move down")} onclick={() => run("shift", { id: i.id, up: false })}>↓</button>
+            {/if}
+            <button onclick={() => (removing = i)}>{t("Remove")}</button>
           </div>
         </li>
       {:else}
@@ -298,6 +337,19 @@
     </ul>
   </main>
 </div>
+
+<Dialogs
+  {pending}
+  {removing}
+  {relinking}
+  {t}
+  {run}
+  done={() => {
+    removing = null;
+    relinking = null;
+  }}
+  error={message}
+/>
 
 {#if showSettings && config}
   <Settings {config} {t} {save} close={() => (showSettings = false)} />

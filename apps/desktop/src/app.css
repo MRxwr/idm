@@ -60,3 +60,10 @@ nav { overflow: auto; min-height: 0; }
 .dialog label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .dialog input[type="number"] { width: 120px; }
 .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--bad); border-radius: 10px; }
+.when { display: grid; gap: 4px; }
+.sum { width: 130px; }
+button.danger { color: var(--bad); border-color: var(--bad); }
+li { flex-wrap: wrap; }
+.info { flex-basis: 260px; }
+.actions { flex-wrap: wrap; }

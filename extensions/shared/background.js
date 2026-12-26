@@ -70,13 +70,24 @@ api.runtime.onInstalled.addListener(() => {
   api.contextMenus.create({ id: "many", title: "Download links on this page…", contexts: ["page"] });
 });
 
-async function pickLinks(tabId) {
+// Only videos that are plain files. Streamed players (blob:, HLS, DASH) are not supported.
+async function pickLinks(tabId, videos = false) {
   const [result] = await api.scripting.executeScript({
     target: { tabId },
-    func: () => [...new Set([...document.querySelectorAll("a[href]")].map((a) => a.href))],
+    args: [videos],
+    func: (videos) => {
+      const found = videos
+        ? [...document.querySelectorAll("video, video source")].map((v) => v.currentSrc || v.src)
+        : [...document.querySelectorAll("a[href]")].map((a) => a.href);
+      return [...new Set(found)];
+    },
   });
   await api.storage.local.set({ picked: result.result.filter((u) => /^https?:/i.test(u)).slice(0, 500) });
+  if (videos && !result.result.some((u) => /^https?:/i.test(u))) {
+    return { ok: false, error: "No downloadable video file on this page." };
+  }
   await api.tabs.create({ url: api.runtime.getURL("links.html") });
+  return { ok: true };
 }
 
 api.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -92,7 +103,8 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     ping: () => native({ type: "ping" }),
     add: () => send(message.url),
     addMany: () => native({ type: "addMany", urls: message.urls }),
-    pick: () => pickLinks(message.tabId).then(() => ({ ok: true })),
+    pick: () => pickLinks(message.tabId),
+    videos: () => pickLinks(message.tabId, true),
   }[message.type];
   if (!work) return false;
   work().then(respond, (e) => respond({ ok: false, error: e.message }));

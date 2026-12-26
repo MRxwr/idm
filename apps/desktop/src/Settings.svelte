@@ -13,6 +13,9 @@
   // svelte-ignore state_referenced_locally
   let draft = $state({ ...config });
 
+  const clock = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const minutes = (v: string) => v.split(":").reduce((h, m) => h * 60 + Number(m), 0);
+
   const numbers = [
     ["max_active", "Downloads at the same time", 1, 10],
     ["connections", "Connections per file", 1, 32],
@@ -24,6 +27,10 @@
     ["close_to_tray", "Keep downloading in the background when closed"],
     ["notifications", "Notifications"],
     ["start_with_windows", "Start with Windows"],
+    ["confirm_downloads", "Ask before starting a download"],
+    ["clipboard_watch", "Offer to download copied links"],
+    ["keep_awake", "Keep the PC awake while downloading"],
+    ["schedule_enabled", "Different speed limit at certain hours"],
   ] as const;
 </script>
 
@@ -44,6 +51,20 @@
         <input type="checkbox" bind:checked={draft[key]} />
       </label>
     {/each}
+    {#if draft.schedule_enabled}
+      <label>
+        <span>{t("From")}</span>
+        <input type="time" value={clock(draft.schedule_from)} onchange={(e) => (draft.schedule_from = minutes(e.currentTarget.value))} />
+      </label>
+      <label>
+        <span>{t("To")}</span>
+        <input type="time" value={clock(draft.schedule_to)} onchange={(e) => (draft.schedule_to = minutes(e.currentTarget.value))} />
+      </label>
+      <label>
+        <span>{t("Limit in those hours, KB/s (0 = none)")}</span>
+        <input type="number" min="0" required bind:value={draft.schedule_limit} />
+      </label>
+    {/if}
     <label>
       <span>{t("Proxy")}</span>
       <input type="text" dir="ltr" placeholder="http://host:port" bind:value={draft.proxy} />

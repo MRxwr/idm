@@ -21,6 +21,9 @@ pub struct Record {
     pub error: Option<String>,
     pub added_at: u64,
     pub start_at: Option<u64>,
+    pub sha256: Option<String>,
+    /// Place in the queue; lower starts first.
+    pub position: u64,
 }
 
 pub struct Store {
@@ -47,6 +50,10 @@ impl Store {
                  added_at INTEGER NOT NULL, start_at INTEGER);
              CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
+        // Columns added after the first release. Failing means the column is already there.
+        for column in ["sha256 TEXT", "position INTEGER NOT NULL DEFAULT 0"] {
+            let _ = db.execute(&format!("ALTER TABLE downloads ADD COLUMN {column}"), []);
+        }
         Ok(Store { db })
     }
 
@@ -54,7 +61,9 @@ impl Store {
         let url = secret::seal(r.url.as_bytes())
             .ok_or_else(|| Error::ToSqlConversionFailure("could not encrypt the link".into()))?;
         self.db.execute(
-            "INSERT OR REPLACE INTO downloads VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT OR REPLACE INTO downloads(id,url,dir,name,file,status,downloaded,total,
+             error,added_at,start_at,sha256,position)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![
                 r.id as i64,
                 url,
@@ -67,6 +76,8 @@ impl Store {
                 r.error,
                 r.added_at as i64,
                 r.start_at.map(|t| t as i64),
+                r.sha256,
+                r.position as i64,
             ],
         )?;
         Ok(())
@@ -80,7 +91,10 @@ impl Store {
 
     /// Rows whose link cannot be decrypted (another Windows user, damaged data) are skipped.
     pub fn load(&self) -> Result<Vec<Record>, Error> {
-        let mut q = self.db.prepare("SELECT * FROM downloads ORDER BY id")?;
+        let mut q = self.db.prepare(
+            "SELECT id,url,dir,name,file,status,downloaded,total,error,added_at,start_at,
+             sha256,position FROM downloads ORDER BY position, id",
+        )?;
         let rows = q.query_map([], |row| {
             let sealed: Vec<u8> = row.get(1)?;
             let Some(url) = secret::open(&sealed).and_then(|b| String::from_utf8(b).ok()) else {
@@ -98,6 +112,8 @@ impl Store {
                 error: row.get(8)?,
                 added_at: row.get::<_, i64>(9)? as u64,
                 start_at: row.get::<_, Option<i64>>(10)?.map(|t| t as u64),
+                sha256: row.get(11)?,
+                position: row.get::<_, i64>(12)? as u64,
             }))
         })?;
         Ok(rows
@@ -148,6 +164,8 @@ mod tests {
             error: None,
             added_at: 1,
             start_at: Some(9),
+            sha256: Some("ab".into()),
+            position: 2,
         };
         {
             let s = Store::open(&path).unwrap();

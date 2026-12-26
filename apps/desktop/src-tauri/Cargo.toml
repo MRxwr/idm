@@ -17,6 +17,8 @@ dm-engine.workspace = true
 dm-storage.workspace = true
 dm-ipc.workspace = true
 serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+arboard = { version = "3", default-features = false }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -29,3 +31,4 @@ url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+windows-sys = { workspace = true, features = ["Win32_System_Power"] }

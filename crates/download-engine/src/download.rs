@@ -687,6 +687,28 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Deletes the partial files of an unfinished download of `url` in `dir`. Does nothing if
+/// that download is running.
+pub fn discard_partial(dir: &Path, url: &str) {
+    let hash = hash_url(url);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if !path.to_string_lossy().ends_with(".dmpart.json") {
+            continue;
+        }
+        let Some(state) = State::load(&path) else {
+            continue;
+        };
+        if state.url_hash == hash && filename::sanitize(&state.file_name) == state.file_name {
+            if let Ok(slot) = Slot::lock(dir, &state.file_name) {
+                slot.discard();
+            }
+        }
+    }
+}
+
 /// The partial file, state file and lock reserved for one download.
 struct Slot {
     dir: PathBuf,

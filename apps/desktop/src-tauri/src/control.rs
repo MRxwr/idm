@@ -1,5 +1,5 @@
 //! What the window may ask of the background engine.
-use crate::manager::{Manager, New, Settings};
+use crate::manager::{expand, Action, Manager, New, Settings};
 use dm_ipc::transport;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,6 +19,26 @@ pub enum Command {
         folder: Option<PathBuf>,
         #[serde(rename = "startAt")]
         start_at: Option<u64>,
+        sha256: Option<String>,
+    },
+    Start {
+        id: u64,
+        name: String,
+        folder: PathBuf,
+        sha256: String,
+        later: bool,
+    },
+    SetUrl {
+        id: u64,
+        url: String,
+    },
+    Shift {
+        id: u64,
+        up: bool,
+    },
+    Power,
+    WhenFinished {
+        action: Action,
     },
     List,
     Pause {
@@ -29,6 +49,8 @@ pub enum Command {
     },
     Remove {
         id: u64,
+        #[serde(rename = "deleteFiles")]
+        delete_files: bool,
     },
     Settings,
     SaveSettings {
@@ -47,17 +69,54 @@ pub fn run(m: &Manager, command: Command) -> Result<Value, String> {
             urls,
             folder,
             start_at,
+            sha256,
         } => {
+            let mut links = Vec::new();
+            for url in &urls {
+                links.extend(expand(url)?);
+            }
+            // One link gets the confirmation box; a batch starts at once.
+            let confirm = links.len() == 1 && start_at.is_none() && m.settings().confirm_downloads;
+            let sha256 = sha256.filter(|s| !s.trim().is_empty());
+            if sha256.is_some() && links.len() > 1 {
+                return Err("A checksum works with a single link.".into());
+            }
             m.add(
-                urls.into_iter()
+                links
+                    .into_iter()
                     .map(|url| New {
                         url,
                         folder: folder.clone(),
                         start_at,
+                        sha256: sha256.clone(),
+                        confirm,
                         ..Default::default()
                     })
                     .collect(),
             )?;
+            Value::Null
+        }
+        Command::Start {
+            id,
+            name,
+            folder,
+            sha256,
+            later,
+        } => {
+            m.start(id, &name, folder, &sha256, later)?;
+            Value::Null
+        }
+        Command::SetUrl { id, url } => {
+            m.set_url(id, &url)?;
+            Value::Null
+        }
+        Command::Shift { id, up } => {
+            m.shift(id, up);
+            Value::Null
+        }
+        Command::Power => json!(m.power()),
+        Command::WhenFinished { action } => {
+            m.set_when_finished(action);
             Value::Null
         }
         Command::List => json!(m.list()),
@@ -69,8 +128,8 @@ pub fn run(m: &Manager, command: Command) -> Result<Value, String> {
             m.resume(id);
             Value::Null
         }
-        Command::Remove { id } => {
-            m.remove(id);
+        Command::Remove { id, delete_files } => {
+            m.remove(id, delete_files);
             Value::Null
         }
         Command::Settings => json!(m.settings()),
@@ -128,7 +187,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.settings().max_active, 5);
-        let bad = json!({"command": "add", "args": {"urls": ["ftp://x"], "folder": null, "startAt": null}});
+        let bad = json!({"command": "add", "args": {"urls": ["ftp://x"], "folder": null, "startAt": null, "sha256": null}});
         assert!(run(&m, parse(bad)).is_err());
         assert!(serde_json::from_value::<Command>(json!({"command": "exec"})).is_err());
     }

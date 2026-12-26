@@ -116,6 +116,7 @@ async fn accept(
         url,
         file_name: file_name.filter(|n| !n.is_empty()),
         headers,
+        confirm: manager.settings().confirm_downloads,
         ..Default::default()
     }])
 }

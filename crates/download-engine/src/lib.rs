@@ -9,7 +9,7 @@ mod probe;
 mod segments;
 mod state;
 
-pub use download::{Engine, Options, Outcome, Progress, Request};
+pub use download::{discard_partial, Engine, Options, Outcome, Progress, Request};
 pub use error::Error;
 pub use limiter::Limiter;
 pub use tokio_util::sync::CancellationToken;

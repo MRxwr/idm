@@ -23,6 +23,16 @@ pub struct Settings {
     pub language: String,
     /// `http://host:port`; empty uses the Windows proxy settings.
     pub proxy: String,
+    /// Ask for the name and folder before a single link or a browser download starts.
+    pub confirm_downloads: bool,
+    pub clipboard_watch: bool,
+    pub keep_awake: bool,
+    pub schedule_enabled: bool,
+    /// Minutes after local midnight.
+    pub schedule_from: u32,
+    pub schedule_to: u32,
+    /// KiB per second between those times; 0 is unlimited.
+    pub schedule_limit: u64,
 }
 
 impl Default for Settings {
@@ -39,6 +49,13 @@ impl Default for Settings {
             start_with_windows: false,
             language: "en".into(),
             proxy: String::new(),
+            confirm_downloads: true,
+            clipboard_watch: false,
+            keep_awake: true,
+            schedule_enabled: false,
+            schedule_from: 8 * 60,
+            schedule_to: 18 * 60,
+            schedule_limit: 500,
         }
     }
 }
@@ -46,6 +63,8 @@ impl Default for Settings {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
+    /// Waiting for the user to accept it.
+    Confirm,
     Scheduled,
     Queued,
     Downloading,
@@ -58,6 +77,7 @@ pub enum Status {
 impl Status {
     fn key(self) -> &'static str {
         match self {
+            Status::Confirm => "confirm",
             Status::Scheduled => "scheduled",
             Status::Queued => "queued",
             Status::Downloading => "downloading",
@@ -82,6 +102,81 @@ pub struct Item {
     pub error: Option<String>,
     pub added_at: u64,
     pub start_at: Option<u64>,
+    pub folder: PathBuf,
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    #[default]
+    None,
+    Sleep,
+    Shutdown,
+}
+
+/// What happens when the queue empties. Never saved: it applies to this session only.
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct Power {
+    pub action: Action,
+    /// Set once the queue has emptied: when the action will run.
+    pub deadline: Option<u64>,
+}
+
+const POWER_DELAY: u64 = 60;
+
+/// `file[08-11].zip` becomes four links.
+pub fn expand(url: &str) -> Result<Vec<String>, String> {
+    let range = url.match_indices('[').find_map(|(open, _)| {
+        let close = open + url[open..].find(']')?;
+        let (a, b) = url[open + 1..close].split_once('-')?;
+        let digits =
+            |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|c| c.is_ascii_digit());
+        (digits(a) && digits(b)).then_some((open, close, a, b))
+    });
+    let Some((open, close, a, b)) = range else {
+        return Ok(vec![url.into()]);
+    };
+    let (from, to): (u64, u64) = (a.parse().unwrap_or(0), b.parse().unwrap_or(0));
+    if to < from || to - from >= 500 {
+        return Err("A link pattern can make between 1 and 500 links.".into());
+    }
+    let width = if a.starts_with('0') { a.len() } else { 0 };
+    Ok((from..=to)
+        .map(|n| format!("{}{n:0width$}{}", &url[..open], &url[close + 1..]))
+        .collect())
+}
+
+fn in_window(minute: u32, from: u32, to: u32) -> bool {
+    if from <= to {
+        (from..to).contains(&minute)
+    } else {
+        minute >= from || minute < to
+    }
+}
+
+/// The speed limit in KiB/s that applies at this minute of the day.
+fn limit_at(s: &Settings, minute: u32) -> u64 {
+    if s.schedule_enabled && in_window(minute, s.schedule_from, s.schedule_to) {
+        s.schedule_limit
+    } else {
+        s.speed_limit
+    }
+}
+
+fn local_minute() -> u32 {
+    use chrono::Timelike;
+    let t = chrono::Local::now();
+    t.hour() * 60 + t.minute()
+}
+
+fn checksum(text: &str) -> Result<Option<String>, String> {
+    let t = text.trim().to_ascii_lowercase();
+    match t.len() {
+        0 => Ok(None),
+        64 if t.bytes().all(|c| c.is_ascii_hexdigit()) => Ok(Some(t)),
+        _ => Err("A SHA-256 checksum is 64 letters and digits (0-9, a-f).".into()),
+    }
 }
 
 pub fn category(name: &str) -> &'static str {
@@ -109,11 +204,17 @@ pub struct New {
     pub file_name: Option<String>,
     pub headers: Vec<(String, String)>,
     pub start_at: Option<u64>,
+    pub sha256: Option<String>,
+    /// Wait for the user before starting.
+    pub confirm: bool,
 }
 
 pub enum Event {
     Completed(String),
     Failed(String),
+    /// Something is waiting for the user: show the window.
+    Attention,
+    Power(Action),
 }
 
 struct Entry {
@@ -122,6 +223,10 @@ struct Entry {
     stop: CancellationToken,
     progress: watch::Receiver<Progress>,
     file: Option<PathBuf>,
+    /// Removal with files was asked for while it was still running.
+    delete_after_stop: bool,
+    /// Place in the queue as last saved.
+    position: u64,
 }
 
 struct Inner {
@@ -130,6 +235,9 @@ struct Inner {
     engine: Arc<Engine>,
     store: Store,
     next_id: u64,
+    power: Power,
+    completed_since_armed: bool,
+    rate: u64,
 }
 
 type Notify = Box<dyn Fn(Event) + Send + Sync>;
@@ -165,6 +273,8 @@ fn clean(mut s: Settings, default_folder: &Path) -> Settings {
         s.folder = default_folder.into();
     }
     s.proxy = s.proxy.trim().to_string();
+    s.schedule_from %= 24 * 60;
+    s.schedule_to %= 24 * 60;
     if s.language != "ar" {
         s.language = "en".into();
     }
@@ -181,7 +291,8 @@ impl Manager {
                 .unwrap_or_default(),
             default_folder,
         );
-        let limiter = Arc::new(Limiter::new(settings.speed_limit.saturating_mul(1024)));
+        let rate = limit_at(&settings, local_minute());
+        let limiter = Arc::new(Limiter::new(rate.saturating_mul(1024)));
         let mut entries = Vec::new();
         for r in store.load().map_err(|e| e.to_string())? {
             // Anything that was running when the app stopped goes back to the queue.
@@ -189,9 +300,14 @@ impl Manager {
                 "completed" => Status::Completed,
                 "failed" => Status::Failed,
                 "scheduled" => Status::Scheduled,
+                "confirm" => Status::Confirm,
                 "queued" | "downloading" if settings.resume_on_start => Status::Queued,
                 _ => Status::Paused,
             };
+            let file_name = url::Url::parse(&r.url)
+                .ok()
+                .filter(|u| dm_common::filename::from_url(u) != r.name)
+                .map(|_| r.name.clone());
             entries.push(Entry {
                 item: Item {
                     id: r.id,
@@ -205,17 +321,26 @@ impl Manager {
                     error: r.error,
                     added_at: r.added_at,
                     start_at: r.start_at,
+                    folder: r.dir.clone(),
+                    sha256: r.sha256.clone(),
                 },
                 request: Request {
                     url: r.url,
                     dir: r.dir,
+                    sha256: r.sha256,
+                    // A name that differs from the link's (chosen by the user or the server)
+                    // must survive a restart.
+                    file_name,
                     ..Default::default()
                 },
                 stop: CancellationToken::new(),
                 progress: watch::channel(Progress::default()).1,
                 file: r.file,
+                delete_after_stop: false,
+                position: r.position,
             });
         }
+        renumber(&store, &mut entries);
         let next_id = entries.iter().map(|e| e.item.id).max().unwrap_or(0);
         let engine = engine(&settings, &limiter)?;
         Ok(Self {
@@ -225,6 +350,9 @@ impl Manager {
                 engine,
                 store,
                 next_id,
+                power: Power::default(),
+                completed_since_armed: false,
+                rate,
             })),
             limiter,
             notify: Arc::new(notify),
@@ -241,17 +369,16 @@ impl Manager {
 
     pub fn set_settings(&self, new: Settings) -> Result<(), String> {
         {
-            let mut g = self.lock();
+            let mut guard = self.lock();
+            let g = &mut *guard;
             let new = clean(new, &g.settings.folder);
             check_proxy(&new.proxy)?;
             if new.connections != g.settings.connections || new.proxy != g.settings.proxy {
                 g.engine = engine(&new, &self.limiter)?;
             }
-            if new.speed_limit != g.settings.speed_limit {
-                self.limiter.set_rate(new.speed_limit.saturating_mul(1024));
-            }
             g.store.set("settings", &new).map_err(|e| e.to_string())?;
             g.settings = new;
+            apply_rate(g, &self.limiter);
         }
         self.pump();
         Ok(())
@@ -263,6 +390,7 @@ impl Manager {
 
     /// Adds links; all are validated before any is added. Needs a Tokio runtime.
     pub fn add(&self, new: Vec<New>) -> Result<(), String> {
+        let mut attention = false;
         {
             let mut g = self.lock();
             let mut ready = Vec::new();
@@ -289,7 +417,8 @@ impl Manager {
                     Some(f) => dm_common::filename::sanitize(f),
                     None => dm_common::filename::from_url(&parsed),
                 };
-                ready.push((n, name, folder));
+                let sha = checksum(n.sha256.as_deref().unwrap_or(""))?;
+                ready.push((New { sha256: sha, ..n }, name, folder));
             }
             for (n, name, mut dir) in ready {
                 if g.settings.category_folders {
@@ -302,10 +431,10 @@ impl Manager {
                         id: g.next_id,
                         category: category(&name),
                         name,
-                        status: if start_at.is_some() {
-                            Status::Scheduled
-                        } else {
-                            Status::Queued
+                        status: match (n.confirm, start_at) {
+                            (true, _) => Status::Confirm,
+                            (false, Some(_)) => Status::Scheduled,
+                            (false, None) => Status::Queued,
                         },
                         downloaded: 0,
                         total: None,
@@ -314,21 +443,32 @@ impl Manager {
                         error: None,
                         added_at: now(),
                         start_at,
+                        folder: dir.clone(),
+                        sha256: n.sha256.clone(),
                     },
                     request: Request {
                         url: n.url,
                         dir,
                         file_name: n.file_name,
                         headers: n.headers,
-                        sha256: None,
+                        sha256: n.sha256,
                     },
                     stop: CancellationToken::new(),
                     progress: watch::channel(Progress::default()).1,
                     file: None,
+                    delete_after_stop: false,
+                    position: g.entries.len() as u64,
                 };
-                persist(&g.store, &entry);
+                let asks = entry.item.status == Status::Confirm;
                 g.entries.push(entry);
+                let last = g.entries.len() - 1;
+                let inner = &mut *g;
+                persist_at(&inner.store, &mut inner.entries, last);
+                attention |= asks;
             }
+        }
+        if attention {
+            (self.notify)(Event::Attention);
         }
         self.pump();
         Ok(())
@@ -370,11 +510,27 @@ impl Manager {
 
     fn finished(&self, id: u64, result: Result<Outcome, dm_engine::Error>) {
         let event = {
-            let mut g = self.lock();
-            let g = &mut *g;
-            let Some(e) = g.entries.iter_mut().find(|e| e.item.id == id) else {
+            let mut guard = self.lock();
+            let g = &mut *guard;
+            let Some(index) = g.entries.iter().position(|e| e.item.id == id) else {
                 return;
             };
+            if g.entries[index].delete_after_stop {
+                let mut e = g.entries.remove(index);
+                // It may have finished just before the cancel arrived.
+                if let Ok(Outcome::Completed(path)) = result {
+                    e.file = Some(path);
+                }
+                discard(&e);
+                if let Err(err) = g.store.delete(id) {
+                    eprintln!("could not update the history: {err}");
+                }
+                renumber(&g.store, &mut g.entries);
+                drop(guard);
+                self.pump();
+                return;
+            }
+            let e = &mut g.entries[index];
             sync(e);
             e.item.connections = 0;
             e.item.segments.clear();
@@ -390,6 +546,7 @@ impl Manager {
                         e.item.total = Some(m.len());
                     }
                     e.file = Some(path);
+                    g.completed_since_armed = true;
                     Some(Event::Completed(e.item.name.clone()))
                 }
                 Ok(Outcome::Paused) => {
@@ -417,6 +574,7 @@ impl Manager {
             let mut g = self.lock();
             let g = &mut *g;
             let time = now();
+            apply_rate(g, &self.limiter);
             for e in &mut g.entries {
                 match e.item.status {
                     Status::Scheduled if e.item.start_at.is_none_or(|t| t <= time) => {
@@ -429,6 +587,153 @@ impl Manager {
                     }
                     _ => {}
                 }
+            }
+        }
+        self.pump();
+        self.check_power();
+    }
+
+    /// Arms the countdown once the queue has emptied, and runs the action after it.
+    fn check_power(&self) {
+        let due = {
+            let mut g = self.lock();
+            let g = &mut *g;
+            let busy = g.entries.iter().any(|e| {
+                matches!(
+                    e.item.status,
+                    Status::Queued | Status::Downloading | Status::Pausing
+                )
+            });
+            if g.power.action == Action::None || busy || !g.completed_since_armed {
+                g.power.deadline = None;
+                None
+            } else {
+                match g.power.deadline {
+                    None => {
+                        g.power.deadline = Some(now() + POWER_DELAY);
+                        Some(Event::Attention)
+                    }
+                    Some(t) if now() >= t => {
+                        let action = g.power.action;
+                        g.power = Power::default();
+                        Some(Event::Power(action))
+                    }
+                    Some(_) => None,
+                }
+            }
+        };
+        if let Some(event) = due {
+            (self.notify)(event);
+        }
+    }
+
+    pub fn power(&self) -> Power {
+        self.lock().power
+    }
+
+    /// `Action::None` also cancels a running countdown.
+    pub fn set_when_finished(&self, action: Action) {
+        let mut g = self.lock();
+        g.power = Power {
+            action,
+            deadline: None,
+        };
+        g.completed_since_armed = false;
+    }
+
+    pub fn downloading(&self) -> bool {
+        self.lock()
+            .entries
+            .iter()
+            .any(|e| e.item.status == Status::Downloading)
+    }
+
+    /// Accepts an item that was waiting, with the name and folder the user chose.
+    pub fn start(
+        &self,
+        id: u64,
+        name: &str,
+        folder: PathBuf,
+        sha256: &str,
+        later: bool,
+    ) -> Result<(), String> {
+        let sha = checksum(sha256)?;
+        if !folder.is_absolute() {
+            return Err("Choose a folder to save into.".into());
+        }
+        {
+            let mut g = self.lock();
+            let g = &mut *g;
+            let Some(index) = g
+                .entries
+                .iter()
+                .position(|e| e.item.id == id && e.item.status == Status::Confirm)
+            else {
+                return Ok(());
+            };
+            let e = &mut g.entries[index];
+            if !name.trim().is_empty() {
+                e.item.name = dm_common::filename::sanitize(name);
+                e.item.category = category(&e.item.name);
+                e.request.file_name = Some(e.item.name.clone());
+            }
+            e.item.folder.clone_from(&folder);
+            e.request.dir = folder;
+            e.item.sha256.clone_from(&sha);
+            e.request.sha256 = sha;
+            e.item.status = if later {
+                Status::Paused
+            } else {
+                Status::Queued
+            };
+            persist_at(&g.store, &mut g.entries, index);
+        }
+        self.pump();
+        Ok(())
+    }
+
+    /// Gives an expired download a fresh link. The part already downloaded is reused only if
+    /// the server shows it is the same file.
+    pub fn set_url(&self, id: u64, url: &str) -> Result<(), String> {
+        let url = url.trim();
+        if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+            return Err("Only http and https links are supported.".into());
+        }
+        {
+            let mut g = self.lock();
+            let g = &mut *g;
+            let Some(index) = g.entries.iter().position(|e| {
+                e.item.id == id && matches!(e.item.status, Status::Failed | Status::Paused)
+            }) else {
+                return Err("Pause the download first.".into());
+            };
+            let e = &mut g.entries[index];
+            e.request.url = url.into();
+            // Cookies belonged to the old link.
+            e.request.headers.clear();
+            e.item.status = Status::Queued;
+            e.item.error = None;
+            persist_at(&g.store, &mut g.entries, index);
+        }
+        self.pump();
+        Ok(())
+    }
+
+    /// Moves an item one place up or down the queue.
+    pub fn shift(&self, id: u64, up: bool) {
+        {
+            let mut g = self.lock();
+            let g = &mut *g;
+            let Some(i) = g.entries.iter().position(|e| e.item.id == id) else {
+                return;
+            };
+            let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+            let Some(j) = j.filter(|j| *j < g.entries.len()) else {
+                return;
+            };
+            g.entries.swap(i, j);
+            for index in 0..g.entries.len() {
+                persist_at(&g.store, &mut g.entries, index);
             }
         }
         self.pump();
@@ -484,19 +789,33 @@ impl Manager {
         self.pump();
     }
 
-    /// Takes the item off the list. Files on disk are left alone.
-    pub fn remove(&self, id: u64) {
+    /// Takes the item off the list. With `delete_files`, its file or partial data too.
+    pub fn remove(&self, id: u64, delete_files: bool) {
         {
             let mut g = self.lock();
-            g.entries.retain(|e| {
-                if e.item.id == id {
-                    e.stop.cancel();
-                }
-                e.item.id != id
-            });
+            let Some(index) = g.entries.iter().position(|e| e.item.id == id) else {
+                return;
+            };
+            let running = matches!(
+                g.entries[index].item.status,
+                Status::Downloading | Status::Pausing
+            );
+            g.entries[index].stop.cancel();
+            if running && delete_files {
+                // Files are in use: finish the removal when the download has stopped.
+                g.entries[index].delete_after_stop = true;
+                g.entries[index].item.status = Status::Pausing;
+                return;
+            }
+            let g = &mut *g;
+            let e = g.entries.remove(index);
+            if delete_files {
+                discard(&e);
+            }
             if let Err(e) = g.store.delete(id) {
                 eprintln!("could not update the history: {e}");
             }
+            renumber(&g.store, &mut g.entries);
         }
         self.pump();
     }
@@ -528,7 +847,46 @@ fn check_proxy(proxy: &str) -> Result<(), String> {
     }
 }
 
+/// Only the file this download produced, or its own partial data.
+fn discard(e: &Entry) {
+    match &e.file {
+        Some(file) => {
+            if let Err(err) = std::fs::remove_file(file) {
+                eprintln!("could not delete the file: {err}");
+            }
+        }
+        None => dm_engine::discard_partial(&e.request.dir, &e.request.url),
+    }
+}
+
+fn apply_rate(g: &mut Inner, limiter: &Limiter) {
+    let rate = limit_at(&g.settings, local_minute());
+    // Changing the rate resets the limiter, so only do it when the value changes.
+    if rate != g.rate {
+        g.rate = rate;
+        limiter.set_rate(rate.saturating_mul(1024));
+    }
+}
+
+fn persist_at(store: &Store, entries: &mut [Entry], index: usize) {
+    entries[index].position = index as u64;
+    save(store, &entries[index]);
+}
+
+fn renumber(store: &Store, entries: &mut [Entry]) {
+    for index in 0..entries.len() {
+        if entries[index].position != index as u64 {
+            persist_at(store, entries, index);
+        }
+    }
+}
+
+/// Saves a row without moving it in the queue.
 fn persist(store: &Store, e: &Entry) {
+    save(store, e);
+}
+
+fn save(store: &Store, e: &Entry) {
     let status = match e.item.status {
         Status::Pausing => Status::Paused,
         s => s,
@@ -545,6 +903,8 @@ fn persist(store: &Store, e: &Entry) {
         error: e.item.error.clone(),
         added_at: e.item.added_at,
         start_at: e.item.start_at,
+        sha256: e.item.sha256.clone(),
+        position: e.position,
     });
     // A full disk must not stop running downloads.
     if let Err(e) = result {
@@ -638,7 +998,7 @@ mod tests {
         m.resume(id);
         wait_for(&m, 0, Status::Completed).await;
         assert_eq!(std::fs::read(m.file(id).unwrap()).unwrap(), b"hello");
-        m.remove(id);
+        m.remove(id, false);
         assert!(m.list().is_empty());
         assert!(dir.join("a.txt").exists());
     }
@@ -730,5 +1090,99 @@ mod tests {
             }])
             .is_err());
         assert!(m.list().is_empty());
+    }
+
+    #[test]
+    fn link_patterns() {
+        assert_eq!(expand("http://x/a.zip").unwrap(), ["http://x/a.zip"]);
+        assert_eq!(expand("http://[::1]/a").unwrap(), ["http://[::1]/a"]);
+        assert_eq!(
+            expand("http://x/f[08-10].z").unwrap(),
+            ["http://x/f08.z", "http://x/f09.z", "http://x/f10.z"]
+        );
+        assert_eq!(expand("http://x/[9-11]").unwrap()[0], "http://x/9");
+        assert!(expand("http://x/[5-1]").is_err());
+        assert!(expand("http://x/[1-501]").is_err());
+    }
+
+    #[test]
+    fn speed_schedule_including_overnight() {
+        let s = Settings {
+            speed_limit: 0,
+            schedule_enabled: true,
+            schedule_from: 22 * 60,
+            schedule_to: 6 * 60,
+            schedule_limit: 100,
+            ..Default::default()
+        };
+        assert_eq!(limit_at(&s, 23 * 60), 100);
+        assert_eq!(limit_at(&s, 5 * 60), 100);
+        assert_eq!(limit_at(&s, 12 * 60), 0);
+    }
+
+    #[tokio::test]
+    async fn confirm_rename_checksum_and_delete_from_disk() {
+        let dir = temp("confirm");
+        let m = manager(&dir);
+        let url = format!("{}/a.txt", server(0).await);
+        m.add(vec![New {
+            confirm: true,
+            ..link(&url)
+        }])
+        .unwrap();
+        assert_eq!(m.list()[0].status, Status::Confirm);
+        assert!(m.start(1, "b.txt", dir.clone(), "nonsense", false).is_err());
+        // SHA-256 of "hello".
+        let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        m.start(1, "../b.txt", dir.clone(), sha, false).unwrap();
+        wait_for(&m, 0, Status::Completed).await;
+        assert!(dir.join("b.txt").exists());
+        m.remove(1, true);
+        assert!(!dir.join("b.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn queue_order_is_kept_and_power_waits_for_a_finished_download() {
+        let dir = temp("order");
+        let base = server(0).await;
+        {
+            let m = manager(&dir);
+            let waiting = |n: &str| New {
+                start_at: Some(now() + 3600),
+                ..link(&format!("{base}/{n}"))
+            };
+            m.add(vec![waiting("1"), waiting("2"), waiting("3")])
+                .unwrap();
+            m.shift(3, true);
+            m.set_when_finished(Action::Sleep);
+            m.tick();
+            assert!(m.power().deadline.is_none(), "nothing has finished yet");
+            m.resume(1);
+            wait_for(&m, 0, Status::Completed).await;
+            m.tick();
+            assert!(m.power().deadline.is_some());
+            m.set_when_finished(Action::None);
+            assert!(m.power().deadline.is_none());
+        }
+        let names: Vec<_> = manager(&dir)
+            .list()
+            .iter()
+            .map(|i| i.name.clone())
+            .collect();
+        assert_eq!(names, ["1", "3", "2"]);
+        let m = manager(&dir);
+        m.remove(1, false);
+        m.add(vec![New {
+            start_at: Some(now() + 3600),
+            ..link(&format!("{base}/4"))
+        }])
+        .unwrap();
+        drop(m);
+        let names: Vec<_> = manager(&dir)
+            .list()
+            .iter()
+            .map(|i| i.name.clone())
+            .collect();
+        assert_eq!(names, ["3", "2", "4"]);
     }
 }

@@ -3,7 +3,7 @@
 |---|---|
 | 1 Workspace and CI | Done |
 | 2 Download engine | Mostly done |
-| 3 Storage, queue, schedule | Done; no priorities or file-level duplicate detection |
+| 3 Storage, queue, schedule | Done; no named queues or file-level duplicate detection |
 | 4 Background and IPC | Done: separate engine process, per-user pipes |
 | 5 Desktop interface | Mostly done, see below |
 | 6 Browser extensions | First version |
@@ -35,7 +35,7 @@ Tested: list, queue, schedule and restart logic. Screens only screenshotted with
 Not tried by hand: tray, notifications, start with Windows, folder picker.
 Proxy setting (no passwords or SOCKS; validation tested, traffic through a proxy not tested)
 and live segment view.
-Missing: per-download speed limit, completion actions, sleep prevention, auto-update.
+Missing: per-download speed limit, auto-update.
 
 ## Processes
 `DownloadManager.exe --background` is the engine (tray, downloads, browser connection, no
@@ -48,3 +48,13 @@ Automated on Linux with Chromium (manual run): extension to app, cookies, identi
 browser copy removed, app-closed status. Not tried: Windows registry registration, Edge,
 Firefox, starting the app from the extension, link picker, context menu.
 Cookies are not saved, so a signed-in download interrupted by an app restart needs adding again.
+
+## Convenience features
+Confirm box (name, folder, checksum), clipboard watching (off by default), delete from disk,
+new link for an expired download, speed schedule, queue order, link patterns, when-finished
+sleep/shutdown with a 60 s countdown, keep awake, videos on a page (plain files only).
+
+Tested: queue order, confirm/rename/checksum/delete, patterns, schedule times, clipboard link
+filter, countdown arming; browser to confirm box run on Linux.
+Never run: clipboard reading, sleep, shutdown, keep awake (Windows only), new-link button,
+video picker. There are no separate per-download progress windows.

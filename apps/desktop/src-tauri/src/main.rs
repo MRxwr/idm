@@ -6,6 +6,7 @@ mod control;
 mod engine;
 mod manager;
 mod process;
+mod system;
 mod ui;
 
 const BACKGROUND: &str = "--background";
