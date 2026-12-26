@@ -1306,6 +1306,12 @@ mod tests {
         let base = server(0).await;
         {
             let m = manager(&dir);
+            // A Defender scan would delay the countdown, as it should.
+            m.set_settings(Settings {
+                scan_downloads: false,
+                ..m.settings()
+            })
+            .unwrap();
             let waiting = |n: &str| New {
                 start_at: Some(now() + 3600),
                 ..link(&format!("{base}/{n}"))

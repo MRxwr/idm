@@ -186,4 +186,15 @@ mod tests {
         assert_eq!(verdict(Some(5), true), Scan::Unavailable);
         assert_eq!(verdict(None, true), Scan::Unavailable);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_and_scans_a_real_file() {
+        let a = archive("win", &["a.txt"]);
+        let dir = unzip(&a).unwrap();
+        let mut stream = dir.join("a.txt").into_os_string();
+        stream.push(":Zone.Identifier");
+        assert!(fs::read_to_string(stream).unwrap().contains("ZoneId=3"));
+        assert_eq!(scan(&a), Scan::Clean);
+    }
 }
