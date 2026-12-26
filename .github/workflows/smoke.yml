@@ -1,7 +1,7 @@
 name: windows-window
 on:
   push:
-    branches: ["fix/**"]
+    branches: [main, "fix/**", "feature/**"]
 jobs:
   window:
     runs-on: windows-latest
