@@ -1,0 +1,20 @@
+name: windows-window
+on:
+  push:
+    branches: ["fix/**"]
+jobs:
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npx tauri build --no-bundle --config ../../tests/smoke.tauri.conf.json
+        working-directory: apps/desktop
+      - run: pip install playwright
+      - run: python tests/windows_smoke.py target/release/DownloadManager.exe
+        timeout-minutes: 4
