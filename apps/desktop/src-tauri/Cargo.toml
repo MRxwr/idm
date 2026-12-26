@@ -19,6 +19,9 @@ dm-ipc.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 arboard = { version = "3", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+fs4.workspace = true
+base64 = "0.22"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

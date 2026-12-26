@@ -67,3 +67,6 @@ button.danger { color: var(--bad); border-color: var(--bad); }
 li { flex-wrap: wrap; }
 .info { flex-basis: 260px; }
 .actions { flex-wrap: wrap; }
+fieldset { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 8px; }
+fieldset .row .path { flex: 1; }
+.note { font-size: 13px; }

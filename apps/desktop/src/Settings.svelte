@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Logins from "./Logins.svelte";
   import type { Config } from "./types";
 
   let {
@@ -30,6 +31,9 @@
     ["confirm_downloads", "Ask before starting a download"],
     ["clipboard_watch", "Offer to download copied links"],
     ["keep_awake", "Keep the PC awake while downloading"],
+    ["scan_downloads", "Scan finished files with Windows Defender"],
+    ["auto_extract", "Unpack ZIP files after downloading"],
+    ["floating_box", "Floating box for dragging links"],
     ["schedule_enabled", "Different speed limit at certain hours"],
   ] as const;
 </script>
@@ -76,6 +80,7 @@
         <option value="ar">العربية</option>
       </select>
     </label>
+    <Logins {t} />
     <div class="buttons">
       <button type="button" onclick={close}>{t("Cancel")}</button>
       <button class="primary" type="submit">{t("Save")}</button>

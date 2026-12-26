@@ -24,6 +24,18 @@ pub struct Record {
     pub sha256: Option<String>,
     /// Place in the queue; lower starts first.
     pub position: u64,
+    /// KiB per second for this download; 0 is unlimited.
+    pub speed_limit: u64,
+    /// Result of work done after downloading (virus scan, extraction).
+    pub note: Option<String>,
+}
+
+/// A saved site password. `Debug` is deliberately not derived.
+#[derive(Clone, PartialEq)]
+pub struct Login {
+    pub host: String,
+    pub user: String,
+    pub password: String,
 }
 
 pub struct Store {
@@ -48,10 +60,16 @@ impl Store {
                  name TEXT NOT NULL, file TEXT, status TEXT NOT NULL,
                  downloaded INTEGER NOT NULL, total INTEGER, error TEXT,
                  added_at INTEGER NOT NULL, start_at INTEGER);
+             CREATE TABLE IF NOT EXISTS logins(host TEXT PRIMARY KEY, secret BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
         // Columns added after the first release. Failing means the column is already there.
-        for column in ["sha256 TEXT", "position INTEGER NOT NULL DEFAULT 0"] {
+        for column in [
+            "sha256 TEXT",
+            "position INTEGER NOT NULL DEFAULT 0",
+            "speed_limit INTEGER NOT NULL DEFAULT 0",
+            "note TEXT",
+        ] {
             let _ = db.execute(&format!("ALTER TABLE downloads ADD COLUMN {column}"), []);
         }
         Ok(Store { db })
@@ -62,8 +80,8 @@ impl Store {
             .ok_or_else(|| Error::ToSqlConversionFailure("could not encrypt the link".into()))?;
         self.db.execute(
             "INSERT OR REPLACE INTO downloads(id,url,dir,name,file,status,downloaded,total,
-             error,added_at,start_at,sha256,position)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+             error,added_at,start_at,sha256,position,speed_limit,note)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
             params![
                 r.id as i64,
                 url,
@@ -78,6 +96,8 @@ impl Store {
                 r.start_at.map(|t| t as i64),
                 r.sha256,
                 r.position as i64,
+                r.speed_limit as i64,
+                r.note,
             ],
         )?;
         Ok(())
@@ -93,7 +113,7 @@ impl Store {
     pub fn load(&self) -> Result<Vec<Record>, Error> {
         let mut q = self.db.prepare(
             "SELECT id,url,dir,name,file,status,downloaded,total,error,added_at,start_at,
-             sha256,position FROM downloads ORDER BY position, id",
+             sha256,position,speed_limit,note FROM downloads ORDER BY position, id",
         )?;
         let rows = q.query_map([], |row| {
             let sealed: Vec<u8> = row.get(1)?;
@@ -114,6 +134,49 @@ impl Store {
                 start_at: row.get::<_, Option<i64>>(10)?.map(|t| t as u64),
                 sha256: row.get(11)?,
                 position: row.get::<_, i64>(12)? as u64,
+                speed_limit: row.get::<_, i64>(13)? as u64,
+                note: row.get(14)?,
+            }))
+        })?;
+        Ok(rows
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// The user name and password are encrypted together.
+    pub fn save_login(&self, login: &Login) -> Result<(), Error> {
+        let plain = serde_json::to_vec(&(&login.user, &login.password))
+            .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
+        let sealed = secret::seal(&plain)
+            .ok_or_else(|| Error::ToSqlConversionFailure("could not encrypt".into()))?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO logins VALUES (?1,?2)",
+            params![login.host, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_login(&self, host: &str) -> Result<(), Error> {
+        self.db
+            .execute("DELETE FROM logins WHERE host=?1", [host])?;
+        Ok(())
+    }
+
+    pub fn logins(&self) -> Result<Vec<Login>, Error> {
+        let mut q = self
+            .db
+            .prepare("SELECT host, secret FROM logins ORDER BY host")?;
+        let rows = q.query_map([], |row| {
+            let host: String = row.get(0)?;
+            let sealed: Vec<u8> = row.get(1)?;
+            let pair: Option<(String, String)> =
+                secret::open(&sealed).and_then(|b| serde_json::from_slice(&b).ok());
+            Ok(pair.map(|(user, password)| Login {
+                host,
+                user,
+                password,
             }))
         })?;
         Ok(rows
@@ -166,6 +229,8 @@ mod tests {
             start_at: Some(9),
             sha256: Some("ab".into()),
             position: 2,
+            speed_limit: 50,
+            note: Some("scanned".into()),
         };
         {
             let s = Store::open(&path).unwrap();
@@ -174,6 +239,15 @@ mod tests {
         }
         let s = Store::open(&path).unwrap();
         assert_eq!(s.load().unwrap(), [r]);
+        let login = Login {
+            host: "example.com".into(),
+            user: "u".into(),
+            password: "p".into(),
+        };
+        s.save_login(&login).unwrap();
+        assert!(s.logins().unwrap() == [login]);
+        s.delete_login("example.com").unwrap();
+        assert!(s.logins().unwrap().is_empty());
         assert_eq!(s.get::<u32>("n").unwrap(), Some(7));
         s.delete(3).unwrap();
         assert!(s.load().unwrap().is_empty());

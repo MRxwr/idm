@@ -5,7 +5,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import { duration, links, size } from "./format";
-  import { translate } from "./i18n";
+  import { translate, translateNote } from "./i18n";
   import Settings from "./Settings.svelte";
   import Dialogs from "./Dialogs.svelte";
   import type { Config } from "./types";
@@ -25,6 +25,8 @@
     start_at: number | null;
     folder: string;
     sha256: string | null;
+    speed_limit: number;
+    note: string | null;
   }
   type Filter = string;
 
@@ -51,6 +53,7 @@
   let checksum = $state("");
   let removing = $state<Item | null>(null);
   let relinking = $state<Item | null>(null);
+  let limiting = $state<Item | null>(null);
   let power = $state<{ action: string; deadline: number | null }>({ action: "none", deadline: null });
   let clock = $state(Date.now());
   const pending = $derived(items.find((i) => i.status === "confirm") ?? null);
@@ -293,6 +296,7 @@
               {#if i.status === "failed"}
                 <span class="error">{i.error}</span>
               {:else}
+                {#if i.note}<strong class="note">{translateNote(config?.language ?? "en", i.note)}</strong> ·{/if}
                 <bdi>{size(i.downloaded)}</bdi>
                 {#if i.total}{t("of")} <bdi>{size(i.total)}</bdi> ({Math.floor(percent)}%){/if}
                 {#if i.status === "downloading"}
@@ -322,6 +326,11 @@
             {#if i.status === "failed" || i.status === "paused"}
               <button onclick={() => (relinking = i)}>{t("New link")}</button>
             {/if}
+            {#if i.status !== "completed"}
+              <button onclick={() => (limiting = i)}>
+                {i.speed_limit ? `≤ ${i.speed_limit} KB/s` : t("Limit")}
+              </button>
+            {/if}
             {#if sort === "queue" && filter === "all" && !search}
               <button aria-label={t("Move up")} title={t("Move up")} onclick={() => run("shift", { id: i.id, up: true })}>↑</button>
               <button aria-label={t("Move down")} title={t("Move down")} onclick={() => run("shift", { id: i.id, up: false })}>↓</button>
@@ -342,11 +351,13 @@
   {pending}
   {removing}
   {relinking}
+  {limiting}
   {t}
   {run}
   done={() => {
     removing = null;
     relinking = null;
+    limiting = null;
   }}
   error={message}
 />

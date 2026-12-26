@@ -6,7 +6,7 @@ use tauri::{Manager as _, RunEvent};
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-async fn call(command: String, args: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn call(command: String, args: Option<Value>) -> Result<Value, String> {
     let mut message = json!({ "command": command });
     if let Some(args) = args.filter(|a| a.as_object().is_some_and(|o| !o.is_empty())) {
         message["args"] = args;

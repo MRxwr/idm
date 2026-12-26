@@ -17,4 +17,7 @@ export interface Config {
   schedule_from: number;
   schedule_to: number;
   schedule_limit: number;
+  scan_downloads: boolean;
+  auto_extract: boolean;
+  floating_box: boolean;
 }

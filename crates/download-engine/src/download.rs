@@ -50,6 +50,16 @@ pub struct Request {
     /// Extra headers (for example cookies). Held in memory only.
     pub headers: Vec<(String, String)>,
     pub sha256: Option<String>,
+    /// This download's own speed limit; the rate may be changed while it runs.
+    pub limiter: Option<Arc<Limiter>>,
+}
+
+impl Request {
+    fn own_limiter(&self, default_rate: u64) -> Arc<Limiter> {
+        self.limiter
+            .clone()
+            .unwrap_or_else(|| Arc::new(Limiter::new(default_rate)))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -157,12 +167,30 @@ impl Engine {
         let finished = match info.ranged_total {
             Some(total) if total > 0 => {
                 drop(first);
-                self.segmented(&slot, url, headers, url_hash, info, total, &stop, &progress)
-                    .await?
+                self.segmented(
+                    &slot,
+                    url,
+                    headers,
+                    url_hash,
+                    info,
+                    total,
+                    &stop,
+                    &progress,
+                    req.own_limiter(self.opts.speed_limit),
+                )
+                .await?
             }
             _ => {
                 let result = self
-                    .single(&slot, &url, &headers, first, &stop, &progress)
+                    .single(
+                        &slot,
+                        &url,
+                        &headers,
+                        first,
+                        &stop,
+                        &progress,
+                        req.own_limiter(self.opts.speed_limit),
+                    )
                     .await;
                 // It cannot be resumed, so an unfinished file is only clutter.
                 if !matches!(result, Ok(true)) {
@@ -268,6 +296,7 @@ impl Engine {
         total: u64,
         stop: &CancellationToken,
         progress: &watch::Sender<Progress>,
+        own: Arc<Limiter>,
     ) -> Result<bool, Error> {
         let max = self.opts.max_connections.clamp(1, 32);
         let resumed = State::load(&slot.state).filter(|s| {
@@ -306,10 +335,7 @@ impl Engine {
             total,
             segs: Mutex::new(segs),
             file: Arc::new(file),
-            limiters: [
-                self.global.clone(),
-                Arc::new(Limiter::new(self.opts.speed_limit)),
-            ],
+            limiters: [self.global.clone(), own],
             downloaded: AtomicU64::new(done),
             active: AtomicUsize::new(0),
             allowed: AtomicUsize::new(max),
@@ -380,6 +406,7 @@ impl Engine {
 
     /// One connection, for servers without Range support. Cannot resume: every attempt
     /// starts from the beginning.
+    #[allow(clippy::too_many_arguments)]
     async fn single(
         &self,
         slot: &Slot,
@@ -388,11 +415,9 @@ impl Engine {
         first: reqwest::Response,
         stop: &CancellationToken,
         progress: &watch::Sender<Progress>,
+        own: Arc<Limiter>,
     ) -> Result<bool, Error> {
-        let limiters = [
-            self.global.clone(),
-            Arc::new(Limiter::new(self.opts.speed_limit)),
-        ];
+        let limiters = [self.global.clone(), own];
         let total = first.content_length();
         if let Some(t) = total {
             check_space(&slot.dir, t)?;

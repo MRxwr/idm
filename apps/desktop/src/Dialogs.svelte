@@ -12,6 +12,7 @@
     pending,
     removing,
     relinking,
+    limiting,
     t,
     run,
     done,
@@ -20,6 +21,7 @@
     pending: Row | null;
     removing: Row | null;
     relinking: Row | null;
+    limiting: (Row & { speed_limit: number }) | null;
     t: (s: string) => string;
     run: (command: string, args: Record<string, unknown>) => Promise<void>;
     done: () => void;
@@ -30,6 +32,16 @@
   let folder = $state("");
   let sha256 = $state("");
   let link = $state("");
+  let kib = $state(0);
+  const limited = $derived(limiting?.id);
+  $effect(() => {
+    if (limited !== undefined) kib = limiting?.speed_limit ?? 0;
+  });
+
+  async function setLimit() {
+    if (limiting) await run("limit", { id: limiting.id, kib: Math.max(0, Math.floor(kib || 0)) });
+    done();
+  }
 
   // Fill the form when a different item starts waiting, not on every refresh.
   const waiting = $derived(pending?.id);
@@ -89,6 +101,18 @@
         <button class="danger" onclick={() => remove(true)}>{t("Delete file too")}</button>
       </div>
     </div>
+  </div>
+{:else if limiting}
+  <div class="overlay">
+    <form class="dialog" onsubmit={(e) => (e.preventDefault(), setLimit())}>
+      <h2>{t("Limit")}</h2>
+      <bdi class="path">{limiting.name}</bdi>
+      <label><span>{t("Speed limit in KB/s (0 = none)")}</span><input type="number" min="0" bind:value={kib} /></label>
+      <div class="buttons">
+        <button type="button" onclick={done}>{t("Cancel")}</button>
+        <button class="primary" type="submit">{t("Save")}</button>
+      </div>
+    </form>
   </div>
 {:else if relinking}
   <div class="overlay">

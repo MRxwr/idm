@@ -6,7 +6,7 @@ pub enum Error {
     InvalidUrl,
     #[error("invalid header or proxy setting: {0}")]
     InvalidSetting(String),
-    #[error("the server refused the link (HTTP {0}); it may have expired. Run again with a fresh URL to resume")]
+    #[error("the server refused the link (HTTP {0}); it may have expired or need a login")]
     LinkExpired(u16),
     #[error("server returned HTTP {0}")]
     Status(u16),

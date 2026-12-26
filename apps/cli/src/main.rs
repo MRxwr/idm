@@ -72,6 +72,7 @@ async fn main() {
             file_name: args.name.clone(),
             sha256: args.sha256.clone(),
             headers: Vec::new(),
+            limiter: None,
         };
         let (engine, stop, slots) = (engine.clone(), stop.clone(), slots.clone());
         let (tx, rx) = tokio::sync::watch::channel(Progress::default());

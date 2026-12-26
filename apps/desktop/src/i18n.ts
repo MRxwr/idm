@@ -55,6 +55,14 @@ const ar: Record<string, string> = {
   "Language": "اللغة",
   "Save": "حفظ",
   "Cancel": "إلغاء",
+  "Limit": "تحديد السرعة",
+  "Scan finished files with Windows Defender": "فحص الملفات المكتملة بـ Windows Defender",
+  "Unpack ZIP files after downloading": "فك ضغط ملفات ZIP بعد التنزيل",
+  "Floating box for dragging links": "مربع عائم لسحب الروابط",
+  "Site logins": "بيانات دخول المواقع",
+  "User name": "اسم المستخدم",
+  "Password": "كلمة المرور",
+  "Add login": "إضافة",
   "Queue order": "ترتيب الانتظار",
   "Checksum (optional)": "رمز التحقق (اختياري)",
   "The PC will sleep in": "سيدخل الكمبيوتر وضع السكون خلال",
@@ -78,7 +86,26 @@ const ar: Record<string, string> = {
   "From": "من الساعة",
   "To": "إلى الساعة",
   "Limit in those hours, KB/s (0 = none)": "الحد في تلك الساعات، ك.ب/ث (0 = بلا)",
+  "checking file": "جارٍ فحص الملف",
+  "scanned: no threats": "تم الفحص: لا توجد تهديدات",
+  "Windows Defender found a threat": "اكتشف Windows Defender تهديدًا",
+  "could not scan": "تعذّر الفحص",
+  "unpacked to ": "فُك الضغط في ",
+  "not unpacked: ": "لم يُفك الضغط: ",
 };
+
+/** The engine's result note is a comma separated list; the last parts carry a value. */
+export function translateNote(language: string, note: string): string {
+  return note
+    .split(", ")
+    .map((part) => {
+      const prefix = ["unpacked to ", "not unpacked: "].find((p) => part.startsWith(p));
+      return prefix
+        ? translate(language, prefix) + part.slice(prefix.length)
+        : translate(language, part);
+    })
+    .join(language === "ar" ? "، " : ", ");
+}
 
 export function translate(language: string, text: string): string {
   return (language === "ar" && ar[text]) || text;

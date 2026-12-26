@@ -21,8 +21,8 @@ disk-space check, adaptive connection reduction, files over 100 GB (only the seg
 crash/reboot recovery (only clean pause is tested).
 
 ## Phase 2 gaps
-Queues, priorities, scheduling and duplicate detection (phase 3). Changing limits mid-download
-has no user control yet.
+Queues, priorities, scheduling and duplicate detection (phase 3). Each download's speed limit can
+be changed while it runs.
 
 ## Windows
 CI runs format, lint, tests, release build, installer and dependency audit.
@@ -35,7 +35,7 @@ Tested: list, queue, schedule and restart logic. Screens only screenshotted with
 Not tried by hand: tray, notifications, start with Windows, folder picker.
 Proxy setting (no passwords or SOCKS; validation tested, traffic through a proxy not tested)
 and live segment view.
-Missing: per-download speed limit, auto-update.
+Missing: auto-update.
 
 ## Processes
 `DownloadManager.exe --background` is the engine (tray, downloads, browser connection, no
@@ -58,3 +58,16 @@ Tested: queue order, confirm/rename/checksum/delete, patterns, schedule times, c
 filter, countdown arming; browser to confirm box run on Linux.
 Never run: clipboard reading, sleep, shutdown, keep awake (Windows only), new-link button,
 video picker. There are no separate per-download progress windows.
+
+## Extras
+Per-download speed limit, saved site logins, ZIP unpacking, Windows Defender scan,
+floating drop box. Downloaded files are marked as coming from the internet (Zone.Identifier).
+
+Tested: unit tests; run on Linux: protected link fails without a login and downloads with one,
+ZIP unpacks into a new folder, limit holds, box opens and closes with the setting, a dropped
+link is added (simulated drop event).
+Never run on Windows: Defender scan, internet mark, box size, position and dragging.
+
+Notes: logins are HTTP Basic only (not web login forms), sent only over HTTPS to the exact
+host, encrypted with DPAPI rather than stored in Credential Manager. The floating box is an
+extra WebView2 process and costs memory; it is off by default.

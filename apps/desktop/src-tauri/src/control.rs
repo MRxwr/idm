@@ -36,6 +36,19 @@ pub enum Command {
         id: u64,
         up: bool,
     },
+    Limit {
+        id: u64,
+        kib: u64,
+    },
+    Logins,
+    SaveLogin {
+        site: String,
+        user: String,
+        password: String,
+    },
+    DeleteLogin {
+        host: String,
+    },
     Power,
     WhenFinished {
         action: Action,
@@ -112,6 +125,23 @@ pub fn run(m: &Manager, command: Command) -> Result<Value, String> {
         }
         Command::Shift { id, up } => {
             m.shift(id, up);
+            Value::Null
+        }
+        Command::Limit { id, kib } => {
+            m.set_limit(id, kib);
+            Value::Null
+        }
+        Command::Logins => json!(m.logins()),
+        Command::SaveLogin {
+            site,
+            user,
+            password,
+        } => {
+            m.save_login(&site, &user, &password)?;
+            Value::Null
+        }
+        Command::DeleteLogin { host } => {
+            m.delete_login(&host)?;
             Value::Null
         }
         Command::Power => json!(m.power()),

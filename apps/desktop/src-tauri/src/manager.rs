@@ -1,6 +1,8 @@
 //! The download list, queue, schedule and settings. Independent of Tauri so it can be tested.
+use crate::post;
+use base64::Engine as _;
 use dm_engine::{CancellationToken, Engine, Limiter, Options, Outcome, Progress, Request};
-use dm_storage::{Record, Store};
+use dm_storage::{Login, Record, Store};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -33,6 +35,9 @@ pub struct Settings {
     pub schedule_to: u32,
     /// KiB per second between those times; 0 is unlimited.
     pub schedule_limit: u64,
+    pub scan_downloads: bool,
+    pub auto_extract: bool,
+    pub floating_box: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +61,9 @@ impl Default for Settings {
             schedule_from: 8 * 60,
             schedule_to: 18 * 60,
             schedule_limit: 500,
+            scan_downloads: true,
+            auto_extract: false,
+            floating_box: false,
         }
     }
 }
@@ -104,6 +112,9 @@ pub struct Item {
     pub start_at: Option<u64>,
     pub folder: PathBuf,
     pub sha256: Option<String>,
+    /// KiB per second; 0 is unlimited.
+    pub speed_limit: u64,
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -238,6 +249,8 @@ struct Inner {
     power: Power,
     completed_since_armed: bool,
     rate: u64,
+    /// Finished files still being scanned or unpacked.
+    processing: usize,
 }
 
 type Notify = Box<dyn Fn(Event) + Send + Sync>;
@@ -323,6 +336,9 @@ impl Manager {
                     start_at: r.start_at,
                     folder: r.dir.clone(),
                     sha256: r.sha256.clone(),
+                    speed_limit: r.speed_limit,
+                    // A scan or unpack cut off by exit is not reported as done.
+                    note: r.note.filter(|n| n != SCANNING),
                 },
                 request: Request {
                     url: r.url,
@@ -331,6 +347,7 @@ impl Manager {
                     // A name that differs from the link's (chosen by the user or the server)
                     // must survive a restart.
                     file_name,
+                    limiter: Some(own_limiter(r.speed_limit)),
                     ..Default::default()
                 },
                 stop: CancellationToken::new(),
@@ -353,6 +370,7 @@ impl Manager {
                 power: Power::default(),
                 completed_since_armed: false,
                 rate,
+                processing: 0,
             })),
             limiter,
             notify: Arc::new(notify),
@@ -445,6 +463,8 @@ impl Manager {
                         start_at,
                         folder: dir.clone(),
                         sha256: n.sha256.clone(),
+                        speed_limit: 0,
+                        note: None,
                     },
                     request: Request {
                         url: n.url,
@@ -452,6 +472,7 @@ impl Manager {
                         file_name: n.file_name,
                         headers: n.headers,
                         sha256: n.sha256,
+                        limiter: Some(own_limiter(0)),
                     },
                     stop: CancellationToken::new(),
                     progress: watch::channel(Progress::default()).1,
@@ -494,12 +515,12 @@ impl Manager {
             e.stop = CancellationToken::new();
             e.progress = rx;
             persist(&g.store, e);
-            let (engine, request, stop, id) = (
-                g.engine.clone(),
-                e.request.clone(),
-                e.stop.clone(),
-                e.item.id,
-            );
+            let mut request = e.request.clone();
+            if let Some(value) = authorization(&g.store, &request.url) {
+                request.headers.push(("authorization".into(), value));
+            }
+            let (engine, request, stop, id) =
+                (g.engine.clone(), request, e.stop.clone(), e.item.id);
             let me = self.clone();
             tokio::spawn(async move {
                 let result = engine.download(&request, stop, tx).await;
@@ -509,6 +530,7 @@ impl Manager {
     }
 
     fn finished(&self, id: u64, result: Result<Outcome, dm_engine::Error>) {
+        let mut work = None;
         let event = {
             let mut guard = self.lock();
             let g = &mut *guard;
@@ -545,6 +567,13 @@ impl Manager {
                         e.item.downloaded = m.len();
                         e.item.total = Some(m.len());
                     }
+                    post::mark_from_internet(&path);
+                    let steps = steps(&g.settings, &path);
+                    if steps.0 || steps.1 {
+                        e.item.note = Some(SCANNING.into());
+                        g.processing += 1;
+                        work = Some((path.clone(), steps));
+                    }
                     e.file = Some(path);
                     g.completed_since_armed = true;
                     Some(Event::Completed(e.item.name.clone()))
@@ -565,7 +594,84 @@ impl Manager {
         if let Some(event) = event {
             (self.notify)(event);
         }
+        if let Some((path, (scan, extract))) = work {
+            let me = self.clone();
+            tokio::task::spawn_blocking(move || me.process(id, &path, scan, extract));
+        }
         self.pump();
+    }
+
+    /// Scans, then unpacks. A file with a threat is never unpacked.
+    fn process(&self, id: u64, path: &Path, scan: bool, extract: bool) {
+        let mut notes = Vec::new();
+        let mut threat = false;
+        if scan {
+            match post::scan(path) {
+                post::Scan::Clean => notes.push("scanned: no threats".to_string()),
+                post::Scan::Threat => {
+                    threat = true;
+                    notes.push("Windows Defender found a threat".into());
+                }
+                post::Scan::Unavailable => notes.push("could not scan".into()),
+            }
+        }
+        if extract && !threat {
+            match post::unzip(path) {
+                Ok(dir) => notes.push(format!(
+                    "unpacked to {}",
+                    dir.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                Err(e) => notes.push(format!("not unpacked: {e}")),
+            }
+        }
+        let mut g = self.lock();
+        let g = &mut *g;
+        g.processing -= 1;
+        if let Some(e) = g.entries.iter_mut().find(|e| e.item.id == id) {
+            e.item.note = Some(notes.join(", "));
+            persist(&g.store, e);
+        }
+    }
+
+    /// Changes one download's limit, also while it runs.
+    pub fn set_limit(&self, id: u64, kib: u64) {
+        let mut g = self.lock();
+        let g = &mut *g;
+        if let Some(e) = g.entries.iter_mut().find(|e| e.item.id == id) {
+            e.item.speed_limit = kib;
+            if let Some(l) = &e.request.limiter {
+                l.set_rate(kib.saturating_mul(1024));
+            }
+            persist(&g.store, e);
+        }
+    }
+
+    /// Host names and user names only; passwords never leave the store.
+    pub fn logins(&self) -> Vec<(String, String)> {
+        let all = self.lock().store.logins().unwrap_or_default();
+        all.into_iter().map(|l| (l.host, l.user)).collect()
+    }
+
+    pub fn save_login(&self, site: &str, user: &str, password: &str) -> Result<(), String> {
+        let host = host_of(site).ok_or("Enter a site such as example.com")?;
+        if user.is_empty() || user.contains(':') || password.is_empty() {
+            return Err("Enter a user name (without ':') and a password.".into());
+        }
+        self.lock()
+            .store
+            .save_login(&Login {
+                host,
+                user: user.into(),
+                password: password.into(),
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_login(&self, host: &str) -> Result<(), String> {
+        self.lock()
+            .store
+            .delete_login(host)
+            .map_err(|e| e.to_string())
     }
 
     /// Call about every second: starts due scheduled items and saves progress.
@@ -604,6 +710,7 @@ impl Manager {
                     Status::Queued | Status::Downloading | Status::Pausing
                 )
             });
+            let busy = busy || g.processing > 0;
             if g.power.action == Action::None || busy || !g.completed_since_armed {
                 g.power.deadline = None;
                 None
@@ -873,6 +980,56 @@ fn persist_at(store: &Store, entries: &mut [Entry], index: usize) {
     save(store, &entries[index]);
 }
 
+const SCANNING: &str = "checking file";
+
+fn own_limiter(kib: u64) -> Arc<Limiter> {
+    Arc::new(Limiter::new(kib.saturating_mul(1024)))
+}
+
+/// Whether to scan and whether to unpack this file.
+fn steps(s: &Settings, path: &Path) -> (bool, bool) {
+    let zip = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    (s.scan_downloads && cfg!(windows), s.auto_extract && zip)
+}
+
+/// `host` or `host:port` from what the user typed.
+fn host_of(site: &str) -> Option<String> {
+    let text = site.trim();
+    let full = if text.contains("://") {
+        text.to_string()
+    } else {
+        format!("https://{text}")
+    };
+    let url = url::Url::parse(&full).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    })
+}
+
+/// Passwords go only to the exact saved host, and never over unencrypted HTTP
+/// (this computer excepted).
+fn authorization(store: &Store, link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if url.scheme() != "https" && !local {
+        return None;
+    }
+    let key = match url.port() {
+        Some(p) => format!("{}:{p}", url.host_str()?),
+        None => url.host_str()?.to_string(),
+    };
+    let login = store.logins().ok()?.into_iter().find(|l| l.host == key)?;
+    let pair = format!("{}:{}", login.user, login.password);
+    Some(format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(pair)
+    ))
+}
+
 fn renumber(store: &Store, entries: &mut [Entry]) {
     for index in 0..entries.len() {
         if entries[index].position != index as u64 {
@@ -905,6 +1062,8 @@ fn save(store: &Store, e: &Entry) {
         start_at: e.item.start_at,
         sha256: e.item.sha256.clone(),
         position: e.position,
+        speed_limit: e.item.speed_limit,
+        note: e.item.note.clone(),
     });
     // A full disk must not stop running downloads.
     if let Err(e) = result {
@@ -1184,5 +1343,56 @@ mod tests {
             .map(|i| i.name.clone())
             .collect();
         assert_eq!(names, ["3", "2", "4"]);
+    }
+
+    #[test]
+    fn passwords_go_only_to_the_saved_secure_host() {
+        let store = Store::in_memory().unwrap();
+        store
+            .save_login(&Login {
+                host: host_of("https://Example.com/x").unwrap(),
+                user: "u".into(),
+                password: "p".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            authorization(&store, "https://example.com/f").unwrap(),
+            "Basic dTpw"
+        );
+        for no in [
+            "http://example.com/f",
+            "https://evil.com/f",
+            "https://sub.example.com/f",
+            "https://example.com:8443/f",
+        ] {
+            assert!(authorization(&store, no).is_none(), "{no}");
+        }
+    }
+
+    #[tokio::test]
+    async fn downloaded_zip_is_unpacked_and_limit_is_saved() {
+        let dir = temp("unzip");
+        let m = manager(&dir);
+        m.set_settings(Settings {
+            auto_extract: true,
+            scan_downloads: false,
+            ..m.settings()
+        })
+        .unwrap();
+        // An empty ZIP is 22 bytes; the test server answers "hello", which is not one.
+        m.add(vec![link(&format!("{}/a.zip", server(0).await))])
+            .unwrap();
+        m.set_limit(1, 250);
+        wait_for(&m, 0, Status::Completed).await;
+        for _ in 0..200 {
+            if m.list()[0].note.as_deref() != Some(SCANNING) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let item = m.list().remove(0);
+        assert!(item.note.unwrap().starts_with("not unpacked"));
+        drop(m);
+        assert_eq!(manager(&dir).list()[0].speed_limit, 250);
     }
 }

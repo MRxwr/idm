@@ -18,6 +18,13 @@ fn open_window() {
     }
 }
 
+/// A second copy exits at once, so this is safe to repeat.
+fn open_box() {
+    if let Err(e) = process::spawn(&[crate::dropbox::FLAG]) {
+        eprintln!("could not open the floating box: {e}");
+    }
+}
+
 async fn serve_window(app: tauri::AppHandle, manager: Manager) {
     let endpoint = control::endpoint();
     let result = dm_ipc::transport::serve_own(&endpoint, move |body| {
@@ -55,7 +62,12 @@ fn apply(
             app.exit(0);
         });
     }
-    control::run(manager, command)
+    let saving = matches!(command, Command::SaveSettings { .. });
+    let result = control::run(manager, command);
+    if saving && result.is_ok() && manager.settings().floating_box {
+        open_box();
+    }
+    result
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -84,6 +96,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     tauri::async_runtime::spawn(browser::serve(manager.clone()));
     system::watch(manager.clone());
+    if manager.settings().floating_box {
+        open_box();
+    }
     tauri::async_runtime::spawn(serve_window(app.handle().clone(), manager.clone()));
     tauri::async_runtime::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_secs(1));
