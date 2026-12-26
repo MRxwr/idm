@@ -6,7 +6,6 @@ import os, subprocess, sys, time
 from playwright.sync_api import sync_playwright
 
 exe = os.path.abspath(sys.argv[1])
-env = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=9222"}
 
 
 def page_text(p):
@@ -22,7 +21,7 @@ def page_text(p):
 
 
 def check(label):
-    app = subprocess.Popen([exe], env=env)
+    app = subprocess.Popen([exe])
     text = ""
     try:
         with sync_playwright() as p:
