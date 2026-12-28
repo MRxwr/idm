@@ -99,7 +99,6 @@ struct Shared {
     /// Flushed through its own handle: on Windows one handle does one operation at a time,
     /// so flushing the writing handle would stall every connection.
     flusher: Arc<File>,
-    path: PathBuf,
     limiters: [Arc<Limiter>; 2],
     downloaded: AtomicU64,
     active: AtomicUsize,
@@ -324,9 +323,9 @@ impl Engine {
             .create(true)
             .truncate(false)
             .open(&slot.part)?;
-        if std::env::var_os("DM_SPARSE").is_some() {
-            set_sparse(&file);
-        }
+        // Otherwise NTFS first fills everything before a far segment with zeros, which
+        // made several connections far slower than one.
+        set_sparse(&file, true);
         file.set_len(total)?;
 
         // Weak ETags cannot be used with If-Range.
@@ -346,7 +345,6 @@ impl Engine {
             segs: Mutex::new(segs),
             file: Arc::new(file),
             flusher: Arc::new(OpenOptions::new().write(true).open(&slot.part)?),
-            path: slot.part.clone(),
             limiters: [self.global.clone(), own],
             downloaded: AtomicU64::new(done),
             active: AtomicUsize::new(0),
@@ -413,6 +411,8 @@ impl Engine {
         // A finished file is left to the system to write out, as browsers do. Waiting for
         // the disk here made fast downloads several times slower.
         if complete {
+            // No holes are left, so make it an ordinary file again.
+            set_sparse(&shared.file, false);
             return Ok(true);
         }
         checkpoint(&shared, &mut state, &slot.state).await?;
@@ -510,11 +510,6 @@ impl Engine {
 
 async fn worker(sh: Arc<Shared>, id: usize) -> Result<(), Error> {
     let mut failures = 0u32;
-    let own = if std::env::var_os("DM_HANDLES").is_some() {
-        Arc::new(OpenOptions::new().write(true).open(&sh.path)?)
-    } else {
-        sh.file.clone()
-    };
     loop {
         if sh.stop.is_cancelled() || id >= sh.allowed.load(Ordering::Relaxed) {
             return Ok(());
@@ -527,7 +522,7 @@ async fn worker(sh: Arc<Shared>, id: usize) -> Result<(), Error> {
         let mut wait = None;
         let result = tokio::select! {
             _ = sh.stop.cancelled() => Ok(()),
-            r = fetch(&sh, &own, i, &mut wait) => r,
+            r = fetch(&sh, i, &mut wait) => r,
         };
         sh.active.fetch_sub(1, Ordering::Relaxed);
         let progressed = {
@@ -565,12 +560,7 @@ async fn worker(sh: Arc<Shared>, id: usize) -> Result<(), Error> {
 }
 
 /// Requests the rest of segment `i` and writes it in place.
-async fn fetch(
-    sh: &Shared,
-    own: &Arc<File>,
-    i: usize,
-    wait: &mut Option<Duration>,
-) -> Result<(), Error> {
+async fn fetch(sh: &Shared, i: usize, wait: &mut Option<Duration>) -> Result<(), Error> {
     let (from, to) = {
         let s = &sh.segs.lock().unwrap()[i];
         (s.pos(), s.end)
@@ -620,7 +610,7 @@ async fn fetch(
         for l in &sh.limiters {
             l.take(len).await;
         }
-        let file = own.clone();
+        let file = sh.file.clone();
         // Once started, a blocking write finishes even if this future is dropped. `done`
         // only advances afterwards, so a dropped write is simply downloaded again.
         blocking(move || write_at(&file, &chunk, pos)).await?;
@@ -671,19 +661,22 @@ async fn blocking<T: Send + 'static>(
         .map_err(std::io::Error::other)??)
 }
 
+/// Best effort: drives without sparse files (FAT, exFAT) just refuse.
 #[cfg(windows)]
-fn set_sparse(f: &File) {
+fn set_sparse(f: &File, sparse: bool) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
     use windows_sys::Win32::System::IO::DeviceIoControl;
+    let flag = u8::from(sparse);
     let mut returned = 0;
-    // SAFETY: the handle is open for writing and this control code takes no buffers.
+    // SAFETY: the handle is open for writing, and the input is the one-byte
+    // FILE_SET_SPARSE_BUFFER, alive for this synchronous call.
     unsafe {
         DeviceIoControl(
             f.as_raw_handle() as _,
             FSCTL_SET_SPARSE,
-            std::ptr::null(),
-            0,
+            std::ptr::from_ref(&flag).cast(),
+            1,
             std::ptr::null_mut(),
             0,
             &mut returned,
@@ -693,7 +686,7 @@ fn set_sparse(f: &File) {
 }
 
 #[cfg(not(windows))]
-fn set_sparse(_: &File) {}
+fn set_sparse(_: &File, _: bool) {}
 
 #[cfg(unix)]
 fn write_at(f: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {

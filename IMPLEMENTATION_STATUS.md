@@ -71,3 +71,11 @@ Never run on Windows: Defender scan, internet mark, box size, position and dragg
 Notes: logins are HTTP Basic only (not web login forms), sent only over HTTPS to the exact
 host, encrypted with DPAPI rather than stored in Credential Manager. The floating box is an
 extra WebView2 process and costs memory; it is off by default.
+
+## Speed
+Fast downloads were slow on Windows for two reasons, both fixed: the engine waited for the disk
+before reporting a file done, and NTFS zero-filled the file ahead of far segments (the partial
+file is now sparse, and made ordinary again on completion). A finished file is written out by
+Windows in its own time, as with browsers, so a power cut just after completion can lose data.
+The partial file is flushed and progress saved every 5 s. Measured only on a local server on a
+GitHub Windows runner; real links are usually limited by the network instead.

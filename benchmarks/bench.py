@@ -8,7 +8,7 @@ and say nothing about any particular website, browser or IDM.
 import hashlib, os, shutil, statistics, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SIZE = 64 * 1024 * 1024
+SIZE = 256 * 1024 * 1024
 PER_CONNECTION = 8 * 1024 * 1024  # bytes per second in the capped case
 BODY = os.urandom(SIZE)
 CHUNK = 256 * 1024
