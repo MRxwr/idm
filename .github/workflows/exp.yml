@@ -1,0 +1,12 @@
+name: speed-experiment
+on:
+  push:
+    branches: ["fix/throughput"]
+jobs:
+  speed:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p dm-cli
+      - run: python benchmarks/exp.py target/release/dm.exe benchmarks

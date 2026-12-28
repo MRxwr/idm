@@ -128,8 +128,13 @@ impl Engine {
                 reqwest::Proxy::all(p).map_err(|_| Error::InvalidSetting("proxy".into()))?;
             b = b.proxy(proxy);
         }
+        let began = std::time::Instant::now();
+        let client = b.build()?;
+        if std::env::var_os("DM_TIMING").is_some() {
+            eprintln!("client built in {:?}", began.elapsed());
+        }
         Ok(Self {
-            client: b.build()?,
+            client,
             opts,
             global,
         })
@@ -579,34 +584,60 @@ async fn fetch(sh: &Shared, i: usize, wait: &mut Option<Duration>) -> Result<(),
     if etag.is_some() && sh.etag.is_some() && etag != sh.etag {
         return Err(Error::RemoteChanged);
     }
-    while let Some(mut chunk) = r.chunk().await? {
+    let limit: usize = std::env::var("DM_BUF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut buf: Vec<u8> = Vec::with_capacity(limit);
+    let mut flushed = tokio::time::Instant::now();
+    loop {
+        let next = r.chunk().await;
         // Another worker may have split this segment and lowered `end`.
         let (pos, room) = {
             let s = &sh.segs.lock().unwrap()[i];
             (s.pos(), s.remaining())
         };
-        chunk.truncate(room.min(chunk.len() as u64) as usize);
-        let len = chunk.len() as u64;
-        for l in &sh.limiters {
-            l.take(len).await;
+        let ended = !matches!(next, Ok(Some(_)));
+        if let Ok(Some(chunk)) = &next {
+            let take = room.saturating_sub(buf.len() as u64).min(chunk.len() as u64) as usize;
+            for l in &sh.limiters {
+                l.take(take as u64).await;
+            }
+            buf.extend_from_slice(&chunk[..take]);
         }
-        let file = sh.file.clone();
-        // Once started, a blocking write finishes even if this future is dropped. `done`
-        // only advances afterwards, so a dropped write is simply downloaded again.
-        blocking(move || write_at(&file, &chunk, pos)).await?;
-        let finished = {
-            let s = &mut sh.segs.lock().unwrap()[i];
-            // A split during the write can leave `end` inside the bytes just written.
-            let credit = len.min(s.remaining());
-            s.done += credit;
-            sh.downloaded.fetch_add(credit, Ordering::Relaxed);
-            s.remaining() == 0
-        };
-        if finished {
-            return Ok(());
+        if ended
+            || buf.len() >= limit
+            || buf.len() as u64 >= room
+            || flushed.elapsed() >= Duration::from_millis(200)
+        {
+            let len = buf.len() as u64;
+            let data = std::mem::take(&mut buf);
+            let file = sh.file.clone();
+            // Once started, a blocking write finishes even if this future is dropped. `done`
+            // only advances afterwards, so a dropped write is simply downloaded again.
+            buf = blocking(move || {
+                write_at(&file, &data, pos)?;
+                let mut data = data;
+                data.clear();
+                Ok(data)
+            })
+            .await?;
+            flushed = tokio::time::Instant::now();
+            let finished = {
+                let s = &mut sh.segs.lock().unwrap()[i];
+                // A split during the write can leave `end` inside the bytes just written.
+                let credit = len.min(s.remaining());
+                s.done += credit;
+                sh.downloaded.fetch_add(credit, Ordering::Relaxed);
+                s.remaining() == 0
+            };
+            if finished {
+                return Ok(());
+            }
+        }
+        match next {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(Error::BadResponse("response was cut short")),
+            Err(e) => return Err(e.into()),
         }
     }
-    Err(Error::BadResponse("response was cut short"))
 }
 
 fn report(sh: &Shared, progress: &watch::Sender<Progress>) {
@@ -628,7 +659,9 @@ fn report(sh: &Shared, progress: &watch::Sender<Progress>) {
 async fn checkpoint(sh: &Shared, state: &mut State, path: &Path) -> Result<(), Error> {
     state.segments = sh.segs.lock().unwrap().clone();
     let file = sh.file.clone();
-    blocking(move || file.sync_data()).await?;
+    if std::env::var_os("DM_NOSYNC").is_none() {
+        blocking(move || file.sync_data()).await?;
+    }
     state.save(path)?;
     Ok(())
 }
