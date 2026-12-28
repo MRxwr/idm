@@ -5,3 +5,4 @@ node_modules/
 dist/
 gen/
 dist-extensions/
+__pycache__/

@@ -6,8 +6,8 @@ def run(size,label):
     srv=b.ThreadingHTTPServer(('127.0.0.1',0),b.Handler); srv.handle_error=lambda *a:None
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     url=f'http://127.0.0.1:{srv.server_address[1]}/free'
-    cases=[('curl',None,{}),('c1 base',1,{}),('c1 buf',1,{'DM_BUF':'1048576'}),('c1 buf nosync',1,{'DM_BUF':'1048576','DM_NOSYNC':'1'}),
-           ('c8 base',8,{}),('c8 buf',8,{'DM_BUF':'1048576'}),('c8 nosync',8,{'DM_NOSYNC':'1'}),('c8 buf nosync',8,{'DM_BUF':'1048576','DM_NOSYNC':'1'})]
+    H={'DM_HANDLES':'1'}; S={'DM_SPARSE':'1'}
+    cases=[('curl',None,{}),('c1',1,{}),('c8',8,{}),('c8 sparse',8,S),('c8 handles',8,H),('c8 both',8,{**H,**S})]
     times={c[0]:[] for c in cases}
     for _ in range(5):
         for name,c,env in cases:
@@ -17,4 +17,4 @@ def run(size,label):
                 assert os.path.getsize(os.path.join(out,'f'))==size
     for n,v in times.items(): print(f'RESULT {label} | {n:14} | {statistics.median(v):.3f} s',flush=True)
     srv.shutdown()
-run(1024,'1KiB'); run(64<<20,'64MiB'); run(512<<20,'512MiB')
+run(64<<20,'64MiB'); run(512<<20,'512MiB')

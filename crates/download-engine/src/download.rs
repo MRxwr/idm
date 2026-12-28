@@ -78,6 +78,9 @@ pub enum Outcome {
     Paused,
 }
 
+/// How often the partial file is flushed and its progress saved.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(5);
+
 pub struct Engine {
     client: reqwest::Client,
     opts: Options,
@@ -93,6 +96,10 @@ struct Shared {
     total: u64,
     segs: Mutex<Vec<Segment>>,
     file: Arc<File>,
+    /// Flushed through its own handle: on Windows one handle does one operation at a time,
+    /// so flushing the writing handle would stall every connection.
+    flusher: Arc<File>,
+    path: PathBuf,
     limiters: [Arc<Limiter>; 2],
     downloaded: AtomicU64,
     active: AtomicUsize,
@@ -128,13 +135,8 @@ impl Engine {
                 reqwest::Proxy::all(p).map_err(|_| Error::InvalidSetting("proxy".into()))?;
             b = b.proxy(proxy);
         }
-        let began = std::time::Instant::now();
-        let client = b.build()?;
-        if std::env::var_os("DM_TIMING").is_some() {
-            eprintln!("client built in {:?}", began.elapsed());
-        }
         Ok(Self {
-            client,
+            client: b.build()?,
             opts,
             global,
         })
@@ -322,6 +324,9 @@ impl Engine {
             .create(true)
             .truncate(false)
             .open(&slot.part)?;
+        if std::env::var_os("DM_SPARSE").is_some() {
+            set_sparse(&file);
+        }
         file.set_len(total)?;
 
         // Weak ETags cannot be used with If-Range.
@@ -340,6 +345,8 @@ impl Engine {
             total,
             segs: Mutex::new(segs),
             file: Arc::new(file),
+            flusher: Arc::new(OpenOptions::new().write(true).open(&slot.part)?),
+            path: slot.part.clone(),
             limiters: [self.global.clone(), own],
             downloaded: AtomicU64::new(done),
             active: AtomicUsize::new(0),
@@ -388,21 +395,31 @@ impl Engine {
                 },
                 _ = tick.tick() => {
                     report(&shared, progress);
-                    if saved.elapsed() >= Duration::from_secs(1) {
+                    if saved.elapsed() >= CHECKPOINT_EVERY {
                         checkpoint(&shared, &mut state, &slot.state).await?;
                         saved = tokio::time::Instant::now();
                     }
                 }
             }
         }
-        checkpoint(&shared, &mut state, &slot.state).await?;
         report(&shared, progress);
+        let complete = failure.is_none()
+            && shared
+                .segs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|s| s.remaining() == 0);
+        // A finished file is left to the system to write out, as browsers do. Waiting for
+        // the disk here made fast downloads several times slower.
+        if complete {
+            return Ok(true);
+        }
+        checkpoint(&shared, &mut state, &slot.state).await?;
         if let Some(e) = failure {
             return Err(e);
         }
-        if state.segments.iter().all(|s| s.remaining() == 0) {
-            Ok(true)
-        } else if stop.is_cancelled() {
+        if stop.is_cancelled() {
             Ok(false)
         } else {
             Err(Error::BadResponse("download ended early"))
@@ -468,8 +485,6 @@ impl Engine {
                 if expected.is_some_and(|e| e != written) {
                     return Err(Error::BadResponse("response was cut short"));
                 }
-                let f = file.clone();
-                blocking(move || f.sync_all()).await?;
                 Ok::<_, Error>(())
             };
             let result = tokio::select! {
@@ -495,6 +510,11 @@ impl Engine {
 
 async fn worker(sh: Arc<Shared>, id: usize) -> Result<(), Error> {
     let mut failures = 0u32;
+    let own = if std::env::var_os("DM_HANDLES").is_some() {
+        Arc::new(OpenOptions::new().write(true).open(&sh.path)?)
+    } else {
+        sh.file.clone()
+    };
     loop {
         if sh.stop.is_cancelled() || id >= sh.allowed.load(Ordering::Relaxed) {
             return Ok(());
@@ -507,7 +527,7 @@ async fn worker(sh: Arc<Shared>, id: usize) -> Result<(), Error> {
         let mut wait = None;
         let result = tokio::select! {
             _ = sh.stop.cancelled() => Ok(()),
-            r = fetch(&sh, i, &mut wait) => r,
+            r = fetch(&sh, &own, i, &mut wait) => r,
         };
         sh.active.fetch_sub(1, Ordering::Relaxed);
         let progressed = {
@@ -545,7 +565,12 @@ async fn worker(sh: Arc<Shared>, id: usize) -> Result<(), Error> {
 }
 
 /// Requests the rest of segment `i` and writes it in place.
-async fn fetch(sh: &Shared, i: usize, wait: &mut Option<Duration>) -> Result<(), Error> {
+async fn fetch(
+    sh: &Shared,
+    own: &Arc<File>,
+    i: usize,
+    wait: &mut Option<Duration>,
+) -> Result<(), Error> {
     let (from, to) = {
         let s = &sh.segs.lock().unwrap()[i];
         (s.pos(), s.end)
@@ -584,60 +609,34 @@ async fn fetch(sh: &Shared, i: usize, wait: &mut Option<Duration>) -> Result<(),
     if etag.is_some() && sh.etag.is_some() && etag != sh.etag {
         return Err(Error::RemoteChanged);
     }
-    let limit: usize = std::env::var("DM_BUF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut buf: Vec<u8> = Vec::with_capacity(limit);
-    let mut flushed = tokio::time::Instant::now();
-    loop {
-        let next = r.chunk().await;
+    while let Some(mut chunk) = r.chunk().await? {
         // Another worker may have split this segment and lowered `end`.
         let (pos, room) = {
             let s = &sh.segs.lock().unwrap()[i];
             (s.pos(), s.remaining())
         };
-        let ended = !matches!(next, Ok(Some(_)));
-        if let Ok(Some(chunk)) = &next {
-            let take = room.saturating_sub(buf.len() as u64).min(chunk.len() as u64) as usize;
-            for l in &sh.limiters {
-                l.take(take as u64).await;
-            }
-            buf.extend_from_slice(&chunk[..take]);
+        chunk.truncate(room.min(chunk.len() as u64) as usize);
+        let len = chunk.len() as u64;
+        for l in &sh.limiters {
+            l.take(len).await;
         }
-        if ended
-            || buf.len() >= limit
-            || buf.len() as u64 >= room
-            || flushed.elapsed() >= Duration::from_millis(200)
-        {
-            let len = buf.len() as u64;
-            let data = std::mem::take(&mut buf);
-            let file = sh.file.clone();
-            // Once started, a blocking write finishes even if this future is dropped. `done`
-            // only advances afterwards, so a dropped write is simply downloaded again.
-            buf = blocking(move || {
-                write_at(&file, &data, pos)?;
-                let mut data = data;
-                data.clear();
-                Ok(data)
-            })
-            .await?;
-            flushed = tokio::time::Instant::now();
-            let finished = {
-                let s = &mut sh.segs.lock().unwrap()[i];
-                // A split during the write can leave `end` inside the bytes just written.
-                let credit = len.min(s.remaining());
-                s.done += credit;
-                sh.downloaded.fetch_add(credit, Ordering::Relaxed);
-                s.remaining() == 0
-            };
-            if finished {
-                return Ok(());
-            }
-        }
-        match next {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(Error::BadResponse("response was cut short")),
-            Err(e) => return Err(e.into()),
+        let file = own.clone();
+        // Once started, a blocking write finishes even if this future is dropped. `done`
+        // only advances afterwards, so a dropped write is simply downloaded again.
+        blocking(move || write_at(&file, &chunk, pos)).await?;
+        let finished = {
+            let s = &mut sh.segs.lock().unwrap()[i];
+            // A split during the write can leave `end` inside the bytes just written.
+            let credit = len.min(s.remaining());
+            s.done += credit;
+            sh.downloaded.fetch_add(credit, Ordering::Relaxed);
+            s.remaining() == 0
+        };
+        if finished {
+            return Ok(());
         }
     }
+    Err(Error::BadResponse("response was cut short"))
 }
 
 fn report(sh: &Shared, progress: &watch::Sender<Progress>) {
@@ -658,10 +657,8 @@ fn report(sh: &Shared, progress: &watch::Sender<Progress>) {
 /// Snapshot first, then flush data, then save: the state never claims bytes not on disk.
 async fn checkpoint(sh: &Shared, state: &mut State, path: &Path) -> Result<(), Error> {
     state.segments = sh.segs.lock().unwrap().clone();
-    let file = sh.file.clone();
-    if std::env::var_os("DM_NOSYNC").is_none() {
-        blocking(move || file.sync_data()).await?;
-    }
+    let file = sh.flusher.clone();
+    blocking(move || file.sync_data()).await?;
     state.save(path)?;
     Ok(())
 }
@@ -673,6 +670,30 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(std::io::Error::other)??)
 }
+
+#[cfg(windows)]
+fn set_sparse(f: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let mut returned = 0;
+    // SAFETY: the handle is open for writing and this control code takes no buffers.
+    unsafe {
+        DeviceIoControl(
+            f.as_raw_handle() as _,
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn set_sparse(_: &File) {}
 
 #[cfg(unix)]
 fn write_at(f: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
