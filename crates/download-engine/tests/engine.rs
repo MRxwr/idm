@@ -242,18 +242,8 @@ async fn segmented_download_is_exact_and_leaves_no_temp_files() {
             .await
             .unwrap(),
     );
-    assert_eq!(std::fs::read(&path).unwrap(), data(3_000_000, 7));
+    assert_eq!(std::fs::read(path).unwrap(), data(3_000_000, 7));
     assert_eq!(files(dir.path()), ["a.bin"]);
-    // Sparse only while downloading; other programs get an ordinary file.
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const SPARSE: u32 = 0x200;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().file_attributes() & SPARSE,
-            0
-        );
-    }
     assert!(server.ranges_seen.lock().unwrap().len() > 3);
 }
 

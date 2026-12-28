@@ -325,7 +325,7 @@ impl Engine {
             .open(&slot.part)?;
         // Otherwise NTFS first fills everything before a far segment with zeros, which
         // made several connections far slower than one.
-        set_sparse(&file, true);
+        set_sparse(&file);
         file.set_len(total)?;
 
         // Weak ETags cannot be used with If-Range.
@@ -411,8 +411,6 @@ impl Engine {
         // A finished file is left to the system to write out, as browsers do. Waiting for
         // the disk here made fast downloads several times slower.
         if complete {
-            // No holes are left, so make it an ordinary file again.
-            set_sparse(&shared.file, false);
             return Ok(true);
         }
         checkpoint(&shared, &mut state, &slot.state).await?;
@@ -663,20 +661,18 @@ async fn blocking<T: Send + 'static>(
 
 /// Best effort: drives without sparse files (FAT, exFAT) just refuse.
 #[cfg(windows)]
-fn set_sparse(f: &File, sparse: bool) {
+fn set_sparse(f: &File) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
     use windows_sys::Win32::System::IO::DeviceIoControl;
-    let flag = u8::from(sparse);
     let mut returned = 0;
-    // SAFETY: the handle is open for writing, and the input is the one-byte
-    // FILE_SET_SPARSE_BUFFER, alive for this synchronous call.
+    // SAFETY: the handle is open for writing and this control code needs no buffers.
     unsafe {
         DeviceIoControl(
             f.as_raw_handle() as _,
             FSCTL_SET_SPARSE,
-            std::ptr::from_ref(&flag).cast(),
-            1,
+            std::ptr::null(),
+            0,
             std::ptr::null_mut(),
             0,
             &mut returned,
@@ -686,7 +682,7 @@ fn set_sparse(f: &File, sparse: bool) {
 }
 
 #[cfg(not(windows))]
-fn set_sparse(_: &File, _: bool) {}
+fn set_sparse(_: &File) {}
 
 #[cfg(unix)]
 fn write_at(f: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {

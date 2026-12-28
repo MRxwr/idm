@@ -1,0 +1,4 @@
+[advisories]
+# zbus 5.x (no patched 5.x release; used by Tauri's plugins). It is only compiled for
+# Linux, which is used for testing and never shipped. Remove once the plugins move to 6.9+.
+ignore = ["RUSTSEC-2026-0724"]
